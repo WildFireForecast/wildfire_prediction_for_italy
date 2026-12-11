@@ -1,3 +1,10 @@
+"""Berechnet einheitliche Evaluationsmetriken für den finalen Holdout-Test.
+
+Dieses Hilfsmodul stellt die Funktion ``evaluate_predictions`` bereit, um
+die Vorhersagewahrscheinlichkeiten aller Modellfamilien auf dem Testset
+(2021–2022) konsistent zu validieren und nach denselben Klassifikations-
+und Ranking-Kennzahlen auszuwerten.
+"""
 
 import numpy as np
 from sklearn.metrics import (
@@ -13,8 +20,28 @@ from sklearn.metrics import (
 
 
 def evaluate_predictions(model_name, y_true, y_score):
-    """Berechnet einheitliche Kennzahlen für ein Modell."""
+    """Validiert Vorhersagen und berechnet einheitliche Kennzahlen für ein Modell.
 
+    Args:
+        model_name: Eindeutige Bezeichnung des evaluierten Modells.
+        y_true: Eindimensionale Sequenz der wahren Binärlabels (0 oder 1).
+        y_score: Eindimensionale Sequenz vorhergesagter Wahrscheinlichkeiten
+            im Intervall [0, 1].
+
+    Returns:
+        Dictionary mit Modellnamen, Sample-Anzahl, Klassifikations- und
+        Ranking-Metriken (Accuracy, Balanced Accuracy, Precision, Recall,
+        F1, ROC-AUC, Average Precision) sowie den Einträgen der
+        Konfusionsmatrix (``tn``, ``fp``, ``fn``, ``tp``).
+
+    Raises:
+        ValueError: Falls Dimensionen, Längen, Wertebereiche oder
+            Klassenverteilung ungültig sind.
+    """
+
+    # -----------------------------------------------------------------------
+    # 1. Eingaben in NumPy-Arrays umwandeln und Konsistenz prüfen
+    # -----------------------------------------------------------------------
     y_true = np.asarray(y_true, dtype=int)
     y_score = np.asarray(y_score, dtype=float)
 
@@ -36,12 +63,18 @@ def evaluate_predictions(model_name, y_true, y_score):
     if len(np.unique(y_true)) != 2:
         raise ValueError("ROC-AUC benötigt beide Klassen.")
 
+    # -----------------------------------------------------------------------
+    # 2. Binärvorhersagen bei Schwellenwert 0.5 und Konfusionsmatrix berechnen
+    # -----------------------------------------------------------------------
     y_pred = (y_score >= 0.5).astype(int)
 
     tn, fp, fn, tp = confusion_matrix(
         y_true, y_pred, labels=[0, 1]
     ).ravel()
 
+    # -----------------------------------------------------------------------
+    # 3. Gesamtes Kennzahlen-Dictionary zusammenstellen und zurückgeben
+    # -----------------------------------------------------------------------
     return {
         "model": model_name,
         "samples": len(y_true),
