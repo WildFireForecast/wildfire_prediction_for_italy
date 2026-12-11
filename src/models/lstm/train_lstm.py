@@ -1,3 +1,17 @@
+"""Trainiert und evaluiert die LSTM-Baselines (3A/3B) auf Train/Validation.
+
+Dieses Skript lädt die 59-tägigen Eingabesequenzen (``time_idx`` 0 bis 58) für
+Training (2006–2019) und Validierung (2020) aus ``data/processed/provisional/``
+sowie die Split-Zuordnung aus ``data/processed/sample_split.csv``. Für Variante
+``3A`` (ohne LST) und Variante ``3B`` (mit LST) werden Median-Imputation und
+Standard-Skalierung ausschliesslich auf den Trainingsdaten angepasst und je ein
+PyTorch-LSTM (``WildfireLSTM``) trainiert. Modelle und Preprocessing-Artefakte
+werden unter ``models/lstm/baseline/``, Validierungsvorhersagen,
+Konfusionsmatrizen, Kennzahlen und Lauf-Metadaten unter
+``reports/lstm/baseline/`` gespeichert. Testdaten (2021–2022) werden nicht
+verwendet.
+"""
+
 from pathlib import Path
 import json
 import random
@@ -24,13 +38,16 @@ from sklearn.metrics import (
 from sklearn.preprocessing import StandardScaler
 
 
-# 1. Fester Zufalls-Seed für reproduzierbare Ergebnisse (wichtig für die Dokumentation)
+# ---------------------------------------------------------------------------
+# 1. Reproduzierbarkeit, Projektpfade und Eingabekonfiguration einrichten
+# ---------------------------------------------------------------------------
+# Fester Zufalls-Seed für reproduzierbare Ergebnisse.
 SEED = 42
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-# Wichtig: Da wir nun in src/models/lstm/ liegen, müssen wir 3 Ebenen hoch, um zum Projekt-Root zu kommen.
+# Projekt-Root liegt 3 Ebenen über src/models/lstm/.
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data" / "processed" / "provisional"
 MODELS = ROOT / "models" / "lstm" / "baseline"
@@ -45,8 +62,26 @@ manifest = pd.read_csv(ROOT / "data" / "processed" / "sample_split.csv")
 SEQ_LEN = 59  # Exakt 59 Tage Historie pro Sample (time_idx 0 bis 58)
 
 
+# ---------------------------------------------------------------------------
+# 2. Hilfsfunktion zum Laden und Validieren der Sequenzdaten
+# ---------------------------------------------------------------------------
 def load_sequence_data(split, features):
-    """Lädt die 59-Tage-Sequenzen und prüft die Integrität."""
+    """Lädt die 59-Tage-Sequenzen für einen Datensplit und prüft deren Integrität.
+
+    Args:
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+        features: Liste der zu ladenden Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X_2d, y, sample_index)`` mit flacher 2D-Feature-Matrix der
+        Form ``(n_samples * SEQ_LEN, n_features)``, dem Label-Array ``y`` und
+        dem sortierten ``sample_id``-Index.
+
+    Raises:
+        ValueError: Falls die Sample-Zuordnung oder -Reihenfolge vom Manifest
+            abweicht, die Sequenzlänge ungleich ``SEQ_LEN`` ist, unendliche
+            Messwerte auftreten oder Klassenlabels ungültig sind.
+    """
     df = pd.read_csv(DATA / f"{split}_sequences.csv")
 
     expected = (
@@ -78,9 +113,25 @@ def load_sequence_data(split, features):
     return X_2d, y, expected.index
 
 
+# ---------------------------------------------------------------------------
+# 3. LSTM-Modellarchitektur definieren
+# ---------------------------------------------------------------------------
 class WildfireLSTM(nn.Module):
-    """LSTM-Architektur für die Modelle 3A und 3B."""
+    """Many-to-One-LSTM-Architektur für die binäre Waldbrandprognose (3A/3B).
+
+    Verarbeitet Eingabesequenzen über ``SEQ_LEN`` Tage und projiziert den
+    verborgenen Zustand des letzten Zeitschritts über Dropout und eine lineare
+    Schicht auf ein einzelnes Klassifikations-Logit.
+    """
     def __init__(self, num_features, hidden_size=64, num_layers=1, dropout=0.2):
+        """Initialisiert die Schichten des LSTM-Klassifikators.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            hidden_size: Dimension des verborgenen LSTM-Zustands.
+            num_layers: Anzahl gestapelter LSTM-Schichten.
+            dropout: Dropout-Rate vor der linearen Ausgabeschicht.
+        """
         super().__init__()
         self.lstm = nn.LSTM(
             input_size=num_features,
@@ -92,16 +143,27 @@ class WildfireLSTM(nn.Module):
         self.fc = nn.Linear(hidden_size, 1)
 
     def forward(self, x):
-        # x Form: (Batch, 59 Tage, Anzahl Features)
+        """Berechnet Waldbrand-Logits für einen Batch aus 59-Tage-Sequenzen.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            1D-Tensor der Form ``(batch_size,)`` mit unskalierten Logits.
+        """
+        # x Form: (Batch, 59 Tage, Anzahl Features).
         lstm_out, _ = self.lstm(x)
-        # Wir nehmen den Zustand nach dem allerletzten Tag (Index -1)
+        # Zustand nach dem letzten Eingabetag (Index -1) extrahieren.
         last_step = lstm_out[:, -1, :]
         out = self.dropout(last_step)
         logits = self.fc(out)
         return logits.squeeze(-1)
 
 
-# Varianten-Definition: 3A (ohne LST) und 3B (mit LST)
+# ---------------------------------------------------------------------------
+# 4. Baseline-Varianten 3A (ohne LST) und 3B (mit LST) trainieren & evaluieren
+# ---------------------------------------------------------------------------
+# Varianten-Definition: 3A (ohne LST) und 3B (mit LST).
 variants = [
     ("3A", "without_lst", config["features_without_lst"]),
     ("3B", "with_lst", config["features_with_lst"]),
@@ -120,14 +182,14 @@ for model_name, variant, features in variants:
     if not train_ids.intersection(val_ids).empty:
         raise ValueError(f"Modell {model_name}: Samples sind in Training und Validierung enthalten.")
 
-    # Imputation (Median) und Skalierung NUR auf Trainingsdaten anpassen (verhindert Data Leakage)
+    # Imputation (Median) und Skalierung ausschliesslich auf Trainingsdaten anpassen.
     imputer = SimpleImputer(strategy="median")
     scaler = StandardScaler()
 
     X_train_scaled = scaler.fit_transform(imputer.fit_transform(X_train_2d))
     X_val_scaled = scaler.transform(imputer.transform(X_val_2d))
 
-    # Umformen in 3D-Tensoren für das LSTM: (Samples, 59 Tage, Features)
+    # In 3D-Tensoren für das LSTM umformen: (Samples, 59 Tage, Features).
     num_features = len(features)
     X_train_3d = X_train_scaled.reshape(-1, SEQ_LEN, num_features)
     X_val_3d = X_val_scaled.reshape(-1, SEQ_LEN, num_features)
@@ -161,7 +223,7 @@ for model_name, variant, features in variants:
         if epoch == 1 or epoch % 5 == 0 or epoch == EPOCHS:
             print(f"  Epoche {epoch:2d}/{EPOCHS} | Trainings-Loss: {avg_loss:.4f}", flush=True)
 
-    # Evaluation auf dem Validierungsjahr 2020
+    # Evaluation auf dem Validierungsjahr 2020.
     model.eval()
     with torch.no_grad():
         val_tensor = torch.tensor(X_val_3d, dtype=torch.float32)
@@ -183,7 +245,7 @@ for model_name, variant, features in variants:
         "average_precision": average_precision_score(y_val, probabilities),
     })
 
-    # Abspeichern von Modell, Preprocessing und Ergebnissen
+    # Modellartefakt, Preprocessing, Vorhersagen und Konfusionsmatrix speichern.
     torch.save({
         "model_state_dict": model.state_dict(),
         "features": features,
@@ -210,7 +272,9 @@ for model_name, variant, features in variants:
     print(matrix.to_string())
 
 
-# Gesamttabelle der Validierungsergebnisse speichern
+# ---------------------------------------------------------------------------
+# 5. Zusammenfassende Metriken und Lauf-Metadaten speichern und ausgeben
+# ---------------------------------------------------------------------------
 summary = pd.DataFrame(results).set_index("model")
 summary.to_csv(REPORTS / "validation_metrics.csv")
 

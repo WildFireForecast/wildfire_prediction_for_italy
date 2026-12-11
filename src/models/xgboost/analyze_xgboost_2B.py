@@ -1,3 +1,14 @@
+"""Analysiert die Gain-basierte Feature Importance des XGBoost-Modells 2B.
+
+Dieses Skript lädt das trainierte Modell ``models/xgboost/baseline/xgboost_2B.joblib``
+und die zugehörige Feature-Konfiguration aus
+``data/processed/provisional/xgboost_2B/feature_config.json``, berechnet die
+relativen Gain-Anteile aller 41 Merkmale (27 Originalmerkmale und 14 neue
+zeitliche Merkmale) und vergleicht sie mit Modell ``2A``. Die Rangliste, ein
+farbcodiertes Top-15-Balkendiagramm sowie die Vergleichstabelle mit Modell
+``2A`` werden unter ``reports/xgboost/baseline_2B/`` gespeichert. Testdaten
+werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -8,10 +19,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 MODEL_FILE = ROOT / "models/xgboost/baseline/xgboost_2B.joblib"
@@ -22,10 +32,9 @@ CONFIG_FILE = (
 REPORTS = ROOT / "reports/xgboost/baseline_2B"
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
+# ---------------------------------------------------------------------------
 # 2. Modell und Feature-Konfiguration laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
 model = joblib.load(MODEL_FILE)
 
 config = json.loads(
@@ -50,10 +59,9 @@ if booster.feature_names is not None:
             "Feature-Namen stimmen nicht mit dem Modell überein."
         )
 
-# ==========================================
-# 3. Feature Importance berechnen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Gain-basierte Feature Importance berechnen
+# ---------------------------------------------------------------------------
 raw_importance = booster.get_score(
     importance_type="gain"
 )
@@ -95,10 +103,9 @@ df = df.sort_values(
 
 df["rank"] = range(1, len(df) + 1)
 
-# ==========================================
-# 4. Rangliste speichern
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Rangliste speichern und ausgeben
+# ---------------------------------------------------------------------------
 df.to_csv(
     REPORTS / "2B_feature_importance.csv",
     index=False
@@ -112,10 +119,9 @@ print(
     ].round(2).to_string(index=False)
 )
 
-# ==========================================
-# 5. Neue Features separat untersuchen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. Neue zeitliche Features separat auswerten
+# ---------------------------------------------------------------------------
 engineered = df[
     df["feature_type"] == "Engineered"
 ].copy()
@@ -137,10 +143,9 @@ print(
     .to_string()
 )
 
-# ==========================================
-# 6. Top-15-Diagramm erstellen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 6. Farbcodiertes Top-15-Balkendiagramm erstellen und speichern
+# ---------------------------------------------------------------------------
 top15 = df.head(15).iloc[::-1]
 
 fig, ax = plt.subplots(figsize=(11, 7))
@@ -186,10 +191,9 @@ plt.savefig(
 
 plt.close()
 
-# ==========================================
-# 7. Vergleich mit Modell 2A
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 7. Feature Importance mit Modell 2A vergleichen
+# ---------------------------------------------------------------------------
 importance_2A = pd.read_csv(
     ROOT / "reports/xgboost/baseline_2A/2A_feature_importance.csv"
 )

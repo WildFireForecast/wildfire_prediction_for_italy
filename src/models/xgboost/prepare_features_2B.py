@@ -1,3 +1,14 @@
+"""Erstellt zeitliche Feature-Engineering-Merkmale für XGBoost-Modell 2B.
+
+Dieses Skript lädt die 59-tägigen Eingabesequenzen (``time_idx`` 0 bis 58) für
+Training (2006–2019) und Validierung (2020) aus
+``data/processed/provisional/``, berechnet 14 zeitliche Aggregations- und
+Trockenheitsmerkmale pro Sample und verknüpft diese mit den 27 Baseline-
+Merkmalen von Modell ``2A`` aus ``data/processed/provisional/baseline/``. Die
+erweiterten Feature-Tabellen (41 Merkmale) sowie ``feature_config.json`` werden
+unter ``data/processed/provisional/xgboost_2B/`` gespeichert. Testdaten werden
+nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -5,10 +16,9 @@ import json
 import numpy as np
 import pandas as pd
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA = ROOT / "data" / "processed" / "provisional"
@@ -17,10 +27,9 @@ OUTPUT = DATA / "xgboost_2B"
 
 OUTPUT.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Konfiguration laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Konfiguration laden und Trockenheits-Schwellenwert festlegen
+# ---------------------------------------------------------------------------
 config = json.loads(
     (DATA / "input_config.json").read_text(
         encoding="utf-8"
@@ -35,10 +44,9 @@ original_features = config["features_with_lst"]
 
 DRY_THRESHOLD = 0.001
 
-# ==========================================
-# 3. Zusätzliche Features definieren
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Zusätzliche zeitliche Features definieren
+# ---------------------------------------------------------------------------
 new_features = {
     # Niederschlagssummen
     "tp_sum_7d": ("tp", "sum", 7),
@@ -67,13 +75,34 @@ new_features = {
     "dry_streak_59d": ("tp", "dry_streak", 59),
 }
 
-# ==========================================
-# 4. Funktion zur Feature-Berechnung
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Hilfsfunktion zur zeitlichen Feature-Berechnung
+# ---------------------------------------------------------------------------
 def calculate_feature(group, column, operation, days):
+    """Berechnet ein einzelnes zeitliches Aggregationsmerkmal für ein Sample.
 
-    # Letzte n Tage des Samples
+    Ausgewertet werden jeweils die letzten ``days`` Zeitschritte der nach
+    ``time_idx`` sortierten Sample-Zeitreihe. Bei unvollständigem Zeitfenster
+    oder fehlenden Werten wird ``np.nan`` zurückgegeben. Für Niederschlag
+    (``tp``) werden negative Messartefakte ausschliesslich für die neuen
+    Merkmale auf null begrenzt.
+
+    Args:
+        group: Nach ``time_idx`` sortierter DataFrame eines einzelnen Samples.
+        column: Name der auszuwertenden Eingabespalte (z. B. ``tp`` oder ``t2m``).
+        operation: Aggregationsart (``sum``, ``mean``, ``max``, ``dry_days``
+            oder ``dry_streak``).
+        days: Fensterlänge in Tagen am Ende der Eingabesequenz.
+
+    Returns:
+        Berechneter Kennwert als ``float`` oder ``int``, beziehungsweise
+        ``np.nan`` bei unvollständigen Daten.
+
+    Raises:
+        ValueError: Falls eine unbekannte ``operation`` angegeben wird.
+    """
+
+    # Letzte n Tage des Samples.
     values = group[column].tail(days)
 
     # Unvollständige Fenster oder fehlende Werte
@@ -126,15 +155,14 @@ def calculate_feature(group, column, operation, days):
         )
 
 
-# ==========================================
-# 5. Features für Train und Validation
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. Erweiterte Feature-Tabellen für Training und Validierung erzeugen
+# ---------------------------------------------------------------------------
 for split in ["train", "validation"]:
 
     print(f"\n=== VERARBEITE {split.upper()} ===")
 
-    # Zeitreihendaten laden
+    # Zeitreihendaten laden.
     df = pd.read_csv(
         DATA / f"{split}_sequences.csv"
     )
@@ -143,10 +171,9 @@ for split in ["train", "validation"]:
         ["sample_id", "time_idx"]
     )
 
-    # ======================================
-    # 5.1 Zeitreihen überprüfen
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.1 Zeitreihen auf Vollständigkeit und Eindeutigkeit prüfen
+    # -----------------------------------------------------------------------
     valid = df.groupby("sample_id")["time_idx"].agg(
         lambda x: len(x) == 59
         and set(x) == set(range(59))
@@ -164,10 +191,9 @@ for split in ["train", "validation"]:
             f"{split}: Doppelte Zeitindizes."
         )
 
-    # ======================================
-    # 5.2 Baseline von Modell 2A laden
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.2 Baseline-Features von Modell 2A laden
+    # -----------------------------------------------------------------------
     baseline = pd.read_csv(
         BASELINE / f"{split}_X_with_lst.csv",
         index_col="sample_id"
@@ -183,10 +209,9 @@ for split in ["train", "validation"]:
             f"{split}: Unerwartete Baseline-Features."
         )
 
-    # ======================================
-    # 5.3 Neue Features berechnen
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.3 Neue zeitliche Features pro Sample berechnen
+    # -----------------------------------------------------------------------
     records = []
 
     for sample_id, group in df.groupby("sample_id"):
@@ -220,10 +245,9 @@ for split in ["train", "validation"]:
         .sort_index()
     )
 
-    # ======================================
-    # 5.4 Sample-IDs kontrollieren
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.4 Sample-IDs mit Baseline abgleichen
+    # -----------------------------------------------------------------------
     if set(engineered.index) != set(baseline.index):
         raise ValueError(
             f"{split}: Sample-IDs stimmen nicht überein."
@@ -234,10 +258,9 @@ for split in ["train", "validation"]:
             f"{split}: Doppelte Samples."
         )
 
-    # ======================================
-    # 5.5 Originalfeatures + neue Features
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.5 Originalfeatures und neue Features zusammenführen
+    # -----------------------------------------------------------------------
     X = baseline.join(
         engineered,
         validate="one_to_one"
@@ -258,18 +281,16 @@ for split in ["train", "validation"]:
             f"{split}: Anzahl Samples verändert."
         )
 
-    # ======================================
-    # 5.6 Neue Eingabedaten speichern
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.6 Erweiterte Eingabedaten speichern
+    # -----------------------------------------------------------------------
     X.to_csv(
         OUTPUT / f"{split}_X.csv"
     )
 
-    # ======================================
-    # 5.7 Ausgabe und Kontrolle
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5.7 Kennzahlen und fehlende Werte ausgeben
+    # -----------------------------------------------------------------------
     print("Samples:", len(X))
     print("Originalfeatures:", len(original_features))
     print("Neue Features:", len(new_features))
@@ -287,10 +308,9 @@ for split in ["train", "validation"]:
         ].describe().round(2).to_string()
     )
 
-# ==========================================
+# ---------------------------------------------------------------------------
 # 6. Feature-Konfiguration speichern
-# ==========================================
-
+# ---------------------------------------------------------------------------
 feature_config = {
     "model": "2B",
     "status": "provisional",
@@ -341,10 +361,9 @@ feature_config = {
     encoding="utf-8"
 )
 
-# ==========================================
-# 7. Abschluss
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 7. Abschlussmeldung ausgeben
+# ---------------------------------------------------------------------------
 print("\n====================================")
 print("FEATURE ENGINEERING 2B ABGESCHLOSSEN")
 print("====================================")

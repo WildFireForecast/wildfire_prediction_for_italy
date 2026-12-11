@@ -1,3 +1,13 @@
+"""Evaluiert die getunten XGBoost-Modelle (2A/2B) auf der Validierung 2020.
+
+Dieses Skript lädt die getunten Modelle ``xgboost_2A_tuned.joblib`` und
+``xgboost_2B_tuned.joblib`` aus ``models/xgboost/tuned/`` sowie die zugehörigen
+Validierungsdaten (2020) aus ``data/processed/provisional/baseline/`` bzw.
+``data/processed/provisional/xgboost_2B/``. Nach Prüfung der Feature-Reihenfolge
+werden Vorhersagen, Konfusionsmatrizen, Validierungskennzahlen und eine
+Vergleichstabelle gegen die Baseline-Modelle unter ``reports/xgboost/tuning/``
+gespeichert. Testdaten (2021–2022) werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -16,10 +26,9 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[4]
 
 DATA = ROOT / "data/processed/provisional"
@@ -31,11 +40,24 @@ REPORTS = ROOT / "reports/xgboost/tuning"
 
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Daten laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Hilfsfunktion zum Laden und Prüfen der Validierungsdaten
+# ---------------------------------------------------------------------------
 def load_validation(variant):
+    """Lädt und prüft die Validierungsdaten (2020) für eine XGBoost-Variante.
+
+    Args:
+        variant: Modellvariante (``2A`` für Baseline mit LST oder ``2B`` für
+            erweiterte Features).
+
+    Returns:
+        Tupel ``(X, y)`` mit nach ``sample_id`` sortiertem Feature-DataFrame
+        und zugehöriger Label-Series.
+
+    Raises:
+        ValueError: Falls Sample-IDs doppelt oder inkonsistent sind, Daten leer
+            sind, Klassen fehlen oder unendliche Eingabewerte vorkommen.
+    """
 
     if variant == "2A":
         X = pd.read_csv(
@@ -74,10 +96,9 @@ def load_validation(variant):
     return X, y
 
 
-# ==========================================
-# 3. Modelle evaluieren
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Getunte Modelle 2A und 2B auf Validierung 2020 evaluieren
+# ---------------------------------------------------------------------------
 results = []
 
 for variant in ["2A", "2B"]:
@@ -128,7 +149,7 @@ for variant in ["2A", "2B"]:
 
     results.append(metrics)
 
-    # Vorhersagen speichern
+    # Vorhersagen speichern.
     pd.DataFrame(
         {
             "label": y_val,
@@ -140,7 +161,7 @@ for variant in ["2A", "2B"]:
         REPORTS / f"{variant}_tuned_validation_predictions.csv"
     )
 
-    # Verwechslungsmatrix speichern
+    # Verwechslungsmatrix speichern.
     matrix = pd.DataFrame(
         confusion_matrix(
             y_val, predictions, labels=[0, 1]
@@ -156,10 +177,9 @@ for variant in ["2A", "2B"]:
     print("\nVerwechslungsmatrix:")
     print(matrix.to_string())
 
-# ==========================================
-# 4. Ergebnisse zusammenfassen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Kennzahlen zusammenfassen und mit Baselines vergleichen
+# ---------------------------------------------------------------------------
 tuned = pd.DataFrame(results)
 
 tuned.to_csv(
@@ -167,7 +187,7 @@ tuned.to_csv(
     index=False,
 )
 
-# Bisherige Ergebnisse laden
+# Bisherige Baseline-Ergebnisse laden.
 original_2A = pd.read_csv(
     ROOT / "reports/xgboost/baseline_2A/validation_metrics.csv"
 )
@@ -203,10 +223,9 @@ comparison.to_csv(
     index=False,
 )
 
-# ==========================================
-# 5. Ergebnisse anzeigen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. Vergleichsergebnisse ausgeben
+# ---------------------------------------------------------------------------
 print("\n======================================")
 print(" XGBOOST: BASELINE VS. TUNED")
 print("======================================")

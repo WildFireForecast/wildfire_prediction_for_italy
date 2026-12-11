@@ -1,3 +1,13 @@
+"""Trainiert und evaluiert die XGBoost-Baseline (Modell 2A) auf Train/Validation.
+
+Dieses Skript lädt die tabellarischen Baseline-Datensätze mit LST-Merkmalen
+(letzter Eingabetag ``time_idx=58``) für Training (2006–2019) und Validierung
+(2020) aus ``data/processed/provisional/baseline/``, trainiert einen
+``XGBClassifier`` ohne zusätzliches Feature Engineering und speichert das
+trainierte Modell unter ``models/xgboost/baseline/xgboost_2A.joblib`` sowie
+Validierungskennzahlen, Vorhersagen, Konfusionsmatrix und Lauf-Metadaten unter
+``reports/xgboost/baseline_2A/``. Testdaten werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -19,10 +29,9 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA = ROOT / "data/processed/provisional/baseline"
@@ -32,10 +41,9 @@ REPORTS = ROOT / "reports/xgboost/baseline_2A"
 MODELS.mkdir(parents=True, exist_ok=True)
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Konfiguration laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Eingabekonfiguration laden
+# ---------------------------------------------------------------------------
 config = json.loads(
     (DATA.parent / "input_config.json").read_text(
         encoding="utf-8"
@@ -44,11 +52,24 @@ config = json.loads(
 
 features = config["features_with_lst"]
 
-# ==========================================
-# 3. Trainings- und Validierungsdaten laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Trainings- und Validierungsdaten laden und prüfen
+# ---------------------------------------------------------------------------
 def load_data(split):
+    """Lädt und prüft Eingabematrix und Binärlabels für einen Datensplit.
+
+    Args:
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+
+    Returns:
+        Tupel ``(X, y)`` mit nach ``sample_id`` sortiertem Feature-DataFrame
+        und zugehöriger Label-Series.
+
+    Raises:
+        ValueError: Falls Sample-IDs doppelt oder inkonsistent sind, erwartete
+            Spalten abweichen, Daten oder Merkmale vollständig leer sind,
+            Labels ungültig sind oder unendliche Werte vorkommen.
+    """
     X = pd.read_csv(
         DATA / f"{split}_X_with_lst.csv",
         index_col="sample_id",
@@ -113,10 +134,9 @@ print(y_train.value_counts().sort_index())
 print("\nKlassenverteilung Validierung:")
 print(y_val.value_counts().sort_index())
 
-# ==========================================
+# ---------------------------------------------------------------------------
 # 4. XGBoost-Modell definieren
-# ==========================================
-
+# ---------------------------------------------------------------------------
 model = XGBClassifier(
     n_estimators=200,
     max_depth=4,
@@ -130,22 +150,21 @@ model = XGBClassifier(
     tree_method="hist",
 )
 
-# ==========================================
+# ---------------------------------------------------------------------------
 # 5. Modell trainieren
-# ==========================================
-
+# ---------------------------------------------------------------------------
 print("\nTrainiere Modell 2A ...", flush=True)
 
 model.fit(X_train, y_train)
 
 print("Training erfolgreich abgeschlossen.")
 
-# ==========================================
-# 6. Validierung 2020
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 6. Validierung 2020 durchführen und Kennzahlen berechnen
+# ---------------------------------------------------------------------------
 probabilities = model.predict_proba(X_val)[:, 1]
 
+# Vorab festgelegter Klassifikations-Schwellenwert von 0.5.
 predictions = (probabilities >= 0.5).astype(int)
 
 metrics = {
@@ -176,10 +195,9 @@ summary = pd.DataFrame(
     [metrics]
 ).set_index("model")
 
-# ==========================================
-# 7. Modell und Ergebnisse speichern
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 7. Modell, Vorhersagen, Konfusionsmatrix und Lauf-Metadaten speichern
+# ---------------------------------------------------------------------------
 joblib.dump(
     model,
     MODELS / "xgboost_2A.joblib",
@@ -240,10 +258,9 @@ run_info = {
     encoding="utf-8",
 )
 
-# ==========================================
-# 8. Ergebnisse anzeigen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 8. Validierungsergebnisse ausgeben
+# ---------------------------------------------------------------------------
 print("\n=== VALIDIERUNGSERGEBNISSE 2020 ===")
 print(summary.round(4).to_string())
 

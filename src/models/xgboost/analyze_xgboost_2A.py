@@ -1,3 +1,12 @@
+"""Analysiert die Gain-basierte Feature Importance des XGBoost-Modells 2A.
+
+Dieses Skript lädt das trainierte Baseline-Modell
+``models/xgboost/baseline/xgboost_2A.joblib`` sowie die Feature-Konfiguration
+aus ``data/processed/provisional/input_config.json``, berechnet den relativen
+Gain-Anteil aller Eingabemerkmale und speichert die vollständige Rangliste als
+CSV sowie ein Balkendiagramm der Top-15-Merkmale unter
+``reports/xgboost/baseline_2A/``. Testdaten werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -8,10 +17,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 MODEL_FILE = ROOT / "models/xgboost/baseline/xgboost_2A.joblib"
@@ -22,10 +30,9 @@ REPORTS = ROOT / "reports/xgboost/baseline_2A"
 
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Modell und Features laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Modell und Feature-Konfiguration laden
+# ---------------------------------------------------------------------------
 model = joblib.load(MODEL_FILE)
 
 config = json.loads(
@@ -42,10 +49,9 @@ if booster.feature_names is not None:
             "Feature-Namen stimmen nicht mit dem Modell überein."
         )
 
-# ==========================================
-# 3. Feature Importance berechnen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Gain-basierte Feature Importance berechnen
+# ---------------------------------------------------------------------------
 # Gain misst die durchschnittliche Verbesserung
 # durch Splits, die das jeweilige Merkmal nutzen.
 
@@ -85,10 +91,9 @@ df["importance_percent"] = (
 
 df["rank"] = range(1, len(df) + 1)
 
-# ==========================================
-# 4. Ergebnisse speichern
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Rangliste speichern und ausgeben
+# ---------------------------------------------------------------------------
 df.to_csv(
     REPORTS / "2A_feature_importance.csv",
     index=False
@@ -101,10 +106,9 @@ print(
     ].round(2).to_string(index=False)
 )
 
-# ==========================================
-# 5. Balkendiagramm erstellen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. Top-15-Balkendiagramm erstellen und speichern
+# ---------------------------------------------------------------------------
 top15 = df.head(15).iloc[::-1]
 
 fig, ax = plt.subplots(figsize=(10, 7))

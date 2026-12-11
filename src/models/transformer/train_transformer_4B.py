@@ -1,3 +1,17 @@
+"""Trainiert und evaluiert das Transformer-Baseline-Modell 4B (mit LST).
+
+Dieses Skript lädt die 59-tägigen Eingabesequenzen (``time_idx`` 0 bis 58) mit
+allen 27 Eingabemerkmalen einschliesslich Landoberflächentemperatur
+(``features_with_lst``) für Training (2006–2019) und Validierung (2020) aus
+``data/processed/provisional/`` sowie ``data/processed/sample_split.csv``.
+Median-Imputation und Standard-Skalierung werden ausschliesslich auf den
+Trainingsdaten angepasst; anschliessend wird ein PyTorch-Transformer-Encoder
+(``WildfireTransformer``) trainiert und auf dem Validierungsjahr 2020 evaluiert.
+Modell und Preprocessing-Artefakte werden unter ``models/transformer/baseline/``,
+Kennzahlen, Trainingsverlauf, Vorhersagen, Konfusionsmatrix und Lauf-Metadaten
+unter ``reports/transformer/baseline/`` gespeichert. Testdaten (2021–2022)
+werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -26,10 +40,9 @@ from sklearn.metrics import (
 )
 
 
-# ==================================================
-# 1. KONFIGURATION UND REPRODUZIERBARKEIT
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Konfiguration, Projektpfade und Reproduzierbarkeit einrichten
+# ---------------------------------------------------------------------------
 SEED = 42
 
 random.seed(SEED)
@@ -59,7 +72,7 @@ config = json.loads(
     (DATA / "input_config.json").read_text(encoding="utf-8")
 )
 
-# Modell 4B: MIT Landoberflaechentemperatur
+# Modell 4B: mit Landoberflächentemperatur (LST).
 FEATURES = config["features_with_lst"]
 NUM_FEATURES = len(FEATURES)
 
@@ -78,10 +91,9 @@ print("Validierung: 2020")
 print("Testdaten werden nicht verwendet.")
 
 
-# ==================================================
-# 2. DATEN LADEN UND UEBERPRUEFEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Sequenzdaten laden und Integrität prüfen
+# ---------------------------------------------------------------------------
 manifest = pd.read_csv(
     ROOT / "data" / "processed" / "sample_split.csv"
 )
@@ -91,7 +103,23 @@ if manifest["sample_id"].duplicated().any():
 
 
 def load_sequence_data(split, features):
-    """Laedt 59-Tage-Sequenzen mit Integritaetspruefung."""
+    """Lädt und prüft die 59-Tage-Sequenzen sowie Labels für einen Datensplit.
+
+    Args:
+        split: Name des Datensplits (nur ``train`` oder ``validation``).
+        features: Liste der zu ladenden Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X, y, sample_index)`` mit flacher 2D-Feature-Matrix der Form
+        ``(n_samples * SEQ_LEN, n_features)``, dem Label-Array ``y`` und dem
+        sortierten ``sample_id``-Index.
+
+    Raises:
+        ValueError: Falls ein unzulässiger Split angefordert wird, Sample-IDs
+            oder deren Reihenfolge vom Manifest abweichen, Zeitschritte oder
+            Features fehlen, Labels ungültig sind oder unendliche Werte
+            auftreten.
+    """
 
     if split not in {"train", "validation"}:
         raise ValueError(
@@ -181,10 +209,9 @@ print(f"Features: {NUM_FEATURES}")
 print("Keine Ueberschneidung der Sample-IDs.")
 
 
-# ==================================================
-# 3. PREPROCESSING OHNE DATA LEAKAGE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Imputation, Standardisierung und 3D-Umformung ohne Data Leakage
+# ---------------------------------------------------------------------------
 imputer = SimpleImputer(strategy="median")
 
 X_train_imputed = imputer.fit_transform(X_train)
@@ -226,11 +253,17 @@ print(f"Validierungsdaten: {X_val_3d.shape}")
 print("Imputer und Scaler nur auf Training angepasst.")
 
 
-# ==================================================
-# 4. TRANSFORMER ARCHITEKTUR
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Transformer-Architektur definieren und prüfen
+# ---------------------------------------------------------------------------
 class WildfireTransformer(nn.Module):
+    """Transformer-Encoder-Architektur für die binäre Waldbrandprognose (4B).
+
+    Projiziert tägliche Eingabemerkmale in einen ``d_model``-dimensionalen
+    Merkmalsraum, ergänzt lernbare Positions-Embeddings über ``SEQ_LEN`` Tage,
+    aggregiert die Ausgabe des Encoders per Mean-Pooling über die Zeitachse und
+    berechnet daraus ein einzelnes Klassifikations-Logit.
+    """
 
     def __init__(
         self,
@@ -240,6 +273,15 @@ class WildfireTransformer(nn.Module):
         num_layers=2,
         dropout=0.2,
     ):
+        """Initialisiert Projektion, Positions-Embeddings, Encoder und Klassifikator.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            d_model: Interne Embedding-Dimension des Transformer-Encoders.
+            nhead: Anzahl der Self-Attention-Köpfe pro Encoder-Schicht.
+            num_layers: Anzahl gestapelter Transformer-Encoder-Schichten.
+            dropout: Dropout-Rate in Encoder-Schichten und Klassifikationskopf.
+        """
         super().__init__()
 
         self.input_projection = nn.Linear(
@@ -277,6 +319,14 @@ class WildfireTransformer(nn.Module):
         )
 
     def forward(self, x):
+        """Berechnet Waldbrand-Logits für einen Batch aus 59-Tage-Sequenzen.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            1D-Tensor der Form ``(batch_size,)`` mit unskalierten Logits.
+        """
 
         x = self.input_projection(x)
 
@@ -306,7 +356,7 @@ num_parameters = sum(
 print("\nTransformer 4B erfolgreich erstellt!")
 print(f"Trainierbare Parameter: {num_parameters}")
 
-# Architektur ueberpruefen
+# Architektur mit einem Dummy-Batch überprüfen.
 model.eval()
 
 dummy_input = torch.zeros(
@@ -323,10 +373,9 @@ print("Ausgabeform:", tuple(dummy_output.shape))
 print("Architekturpruefung erfolgreich!")
 
 
-# ==================================================
-# 5. TRAINING VON MODELL 4B
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Transformer-Modell 4B trainieren
+# ---------------------------------------------------------------------------
 train_dataset = TensorDataset(
     torch.tensor(X_train_3d, dtype=torch.float32),
     torch.tensor(y_train, dtype=torch.float32),
@@ -386,10 +435,9 @@ for epoch in range(1, EPOCHS + 1):
 print("\nTraining von Modell 4B abgeschlossen!")
 
 
-# ==================================================
-# 6. VALIDIERUNG AUF DEM JAHR 2020
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Validierung auf dem Jahr 2020 durchführen
+# ---------------------------------------------------------------------------
 model.eval()
 
 val_tensor = torch.tensor(
@@ -449,10 +497,9 @@ print(cm)
 print("\nTestdaten 2021-2022 wurden nicht verwendet.")
 
 
-# ==================================================
-# 7. MODELL UND ERGEBNISSE SPEICHERN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 7. Modell, Preprocessing, Kennzahlen und Lauf-Metadaten speichern
+# ---------------------------------------------------------------------------
 MODELS.mkdir(parents=True, exist_ok=True)
 REPORTS.mkdir(parents=True, exist_ok=True)
 

@@ -1,3 +1,17 @@
+"""Führt das Hyperparameter-Tuning für die Transformer-Varianten 4A und 4B durch.
+
+Dieses Skript prüft vier vordefinierte Hyperparameter-Konfigurationen
+(``d_model``, ``nhead``, ``num_layers``, ``lr`` und ``batch_size``) über
+``EPOCHS=15`` für Variante ``4A`` (ohne LST) und Variante ``4B`` (mit LST) auf
+den 59-tägigen Eingabesequenzen aus ``data/processed/provisional/`` sowie
+``data/processed/sample_split.csv``. Median-Imputation und Standard-Skalierung
+werden ausschliesslich auf den Trainingsdaten (2006–2019) angepasst; die
+Modellauswahl erfolgt anhand der Validierungs-ROC-AUC (2020). Die jeweils
+besten Modelle und Preprocessing-Artefakte werden unter
+``models/transformer/tuned/``, sämtliche Trainingsverläufe, Bestparameter,
+Vorhersagen, Konfusionsmatrizen und ``tuning_summary.csv`` unter
+``reports/transformer/tuning/`` gespeichert. Testdaten werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -22,10 +36,9 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-# ==================================================
-# 1. EINSTELLUNGEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Einstellungen, Projektpfade, Gerät und Eingabekonfiguration einrichten
+# ---------------------------------------------------------------------------
 SEED = 42
 SEQ_LEN = 59
 EPOCHS = 15
@@ -56,10 +69,9 @@ manifest = pd.read_csv(MANIFEST_PATH)
 if manifest["sample_id"].duplicated().any():
     raise ValueError("Doppelte Sample-IDs im Manifest.")
 
-# ==================================================
-# 2. VARIANTEN UND TUNING-KONFIGURATIONEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Modellvarianten und Hyperparameter-Raster definieren
+# ---------------------------------------------------------------------------
 variants = [
     ("4A", config["features_without_lst"]),
     ("4B", config["features_with_lst"]),
@@ -96,11 +108,27 @@ param_grid = [
     },
 ]
 
-# ==================================================
-# 3. DATEN LADEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Hilfsfunktion zum Laden und Validieren der Sequenzdaten
+# ---------------------------------------------------------------------------
 def load_sequence_data(split, features):
+    """Lädt und prüft die 59-Tage-Sequenzen sowie Labels für einen Datensplit.
+
+    Args:
+        split: Name des Datensplits (nur ``train`` oder ``validation``).
+        features: Liste der zu ladenden Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X, y, sample_index)`` mit flacher 2D-Feature-Matrix der Form
+        ``(n_samples * SEQ_LEN, n_features)``, dem Label-Array ``y`` und dem
+        sortierten ``sample_id``-Index.
+
+    Raises:
+        ValueError: Falls ein unzulässiger Split angefordert wird, Sample-IDs
+            oder deren Reihenfolge vom Manifest abweichen, die Sequenzlänge
+            oder Zeitindizes fehlerhaft sind, unendliche Werte vorkommen oder
+            Labels ungültig sind.
+    """
 
     if split not in {"train", "validation"}:
         raise ValueError("Testdaten sind hier nicht erlaubt.")
@@ -144,12 +172,17 @@ def load_sequence_data(split, features):
     return X, y, expected.index
 
 
-# ==================================================
-# 4. TRANSFORMER-ARCHITEKTUR
-# Identisch mit der Baseline
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Transformer-Architektur definieren (identisch mit der Baseline)
+# ---------------------------------------------------------------------------
 class WildfireTransformer(nn.Module):
+    """Transformer-Encoder-Architektur für das Tuning der Varianten 4A und 4B.
+
+    Projiziert tägliche Eingabemerkmale in einen ``d_model``-dimensionalen
+    Merkmalsraum, ergänzt lernbare Positions-Embeddings über ``SEQ_LEN`` Tage,
+    aggregiert die Encoder-Ausgabe per Mean-Pooling über die Zeitachse und
+    berechnet daraus ein einzelnes Klassifikations-Logit.
+    """
 
     def __init__(
         self,
@@ -159,6 +192,15 @@ class WildfireTransformer(nn.Module):
         num_layers=2,
         dropout=0.2,
     ):
+        """Initialisiert Projektion, Positions-Embeddings, Encoder und Klassifikator.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            d_model: Interne Embedding-Dimension des Transformer-Encoders.
+            nhead: Anzahl der Self-Attention-Köpfe pro Encoder-Schicht.
+            num_layers: Anzahl gestapelter Transformer-Encoder-Schichten.
+            dropout: Dropout-Rate in Encoder-Schichten und Klassifikationskopf.
+        """
         super().__init__()
 
         self.input_projection = nn.Linear(
@@ -194,6 +236,14 @@ class WildfireTransformer(nn.Module):
         )
 
     def forward(self, x):
+        """Berechnet Waldbrand-Logits für einen Batch aus 59-Tage-Sequenzen.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            1D-Tensor der Form ``(batch_size,)`` mit unskalierten Logits.
+        """
         x = self.input_projection(x)
         x = x + self.pos_embedding
         x = self.transformer(x)
@@ -201,10 +251,9 @@ class WildfireTransformer(nn.Module):
         return self.classifier(x).squeeze(-1)
 
 
-# ==================================================
-# 5. TUNING DURCHFUEHREN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Hyperparameter-Tuning für Varianten 4A und 4B durchführen
+# ---------------------------------------------------------------------------
 all_results = []
 
 for model_name, features in variants:
@@ -225,7 +274,7 @@ for model_name, features in variants:
 
     num_features = len(features)
 
-    # Preprocessing nur auf Trainingsdaten fitten
+    # Preprocessing ausschliesslich auf Trainingsdaten anpassen.
     imputer = SimpleImputer(strategy="median")
     scaler = StandardScaler()
 
@@ -269,7 +318,7 @@ for model_name, features in variants:
         print(f"\n{model_name}: Lauf {run}/{len(param_grid)}")
         print(f"Parameter: {params}", flush=True)
 
-        # Gleicher Seed fuer jeden Trainingslauf
+        # Gleicher Zufalls-Seed für jeden Trainingslauf.
         random.seed(SEED)
         np.random.seed(SEED)
         torch.manual_seed(SEED)
@@ -336,7 +385,7 @@ for model_name, features in variants:
                     flush=True,
                 )
 
-        # Validierung auf 2020
+        # Validierung auf dem Jahr 2020 durchführen.
         model.eval()
 
         with torch.no_grad():
@@ -380,7 +429,7 @@ for model_name, features in variants:
             flush=True,
         )
 
-        # Alle Trainingsverlaeufe speichern
+        # Trainingsverlauf jedes Durchlaufs speichern.
         history_path = (
             REPORTS / f"{model_name}_run_{run}_history.csv"
         )
@@ -388,7 +437,7 @@ for model_name, features in variants:
             history_path, index=False
         )
 
-        # Bestes Modell anhand Validierungs-ROC-AUC
+        # Bestes Modell anhand der Validierungs-ROC-AUC speichern.
         if auc > best_auc:
 
             best_auc = auc
@@ -463,10 +512,9 @@ for model_name, features in variants:
         flush=True,
     )
 
-# ==================================================
-# 6. GESAMTERGEBNIS SPEICHERN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Gesamtergebnis speichern und ausgeben
+# ---------------------------------------------------------------------------
 summary = pd.DataFrame(all_results)
 
 summary = summary.sort_values(

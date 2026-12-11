@@ -1,3 +1,16 @@
+"""Trainiert und evaluiert das Transformer-Baseline-Modell 4A (ohne LST).
+
+Dieses Skript lädt die 59-tägigen Eingabesequenzen (``time_idx`` 0 bis 58) ohne
+LST-Merkmale (``features_without_lst``) für Training (2006–2019) und Validierung
+(2020) aus ``data/processed/provisional/`` sowie ``data/processed/sample_split.csv``.
+Median-Imputation und Standard-Skalierung werden ausschliesslich auf den
+Trainingsdaten angepasst; anschliessend wird ein PyTorch-Transformer-Encoder
+(``WildfireTransformer``) trainiert und auf dem Validierungsjahr 2020 evaluiert.
+Modell und Preprocessing-Artefakte werden unter ``models/transformer/baseline/``,
+Kennzahlen, Trainingsverlauf, Vorhersagen, Konfusionsmatrix und Lauf-Metadaten
+unter ``reports/transformer/baseline/`` gespeichert. Testdaten (2021–2022)
+werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -23,26 +36,29 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-# Reproduzierbarkeit
+# ---------------------------------------------------------------------------
+# 1. Reproduzierbarkeit, Projektpfade und Konfiguration einrichten
+# ---------------------------------------------------------------------------
+# Reproduzierbarkeit sicherstellen.
 SEED = 42
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-# Projektpfade
+# Projektpfade definieren.
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data" / "processed" / "provisional"
 MODELS = ROOT / "models" / "transformer" / "baseline"
 REPORTS = ROOT / "reports" / "transformer" / "baseline"
 
-# Modellkonfiguration
+# Modellkonfiguration festlegen.
 MODEL_NAME = "4A"
 SEQ_LEN = 59
 BATCH_SIZE = 64
 EPOCHS = 15
 LEARNING_RATE = 0.001
 
-# Bestehende Feature-Konfiguration laden
+# Bestehende Feature-Konfiguration laden.
 config = json.loads(
     (DATA / "input_config.json").read_text(encoding="utf-8")
 )
@@ -56,16 +72,30 @@ print(f"Sequenzlänge: {SEQ_LEN} Tage")
 
 
 
-# --------------------------------------------------
-# Schritt 5: Sequenzdaten laden und überprüfen
-# --------------------------------------------------
-
+# ---------------------------------------------------------------------------
+# 2. Sequenzdaten laden und Integrität prüfen
+# ---------------------------------------------------------------------------
 manifest = pd.read_csv(
     ROOT / "data" / "processed" / "sample_split.csv"
 )
 
 def load_sequence_data(split, features):
-    """Lädt und überprüft die 59-Tage-Sequenzen."""
+    """Lädt und prüft die 59-Tage-Sequenzen sowie Labels für einen Datensplit.
+
+    Args:
+        split: Name des Datensplits (nur ``train`` oder ``validation``).
+        features: Liste der zu ladenden Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X, y, sample_index)`` mit flacher 2D-Feature-Matrix der Form
+        ``(n_samples * SEQ_LEN, n_features)``, dem Label-Array ``y`` und dem
+        sortierten ``sample_id``-Index.
+
+    Raises:
+        ValueError: Falls ein unzulässiger Split angefordert wird, Sample-IDs
+            oder deren Reihenfolge vom Manifest abweichen, Zeitschritte fehlen
+            oder unendliche Werte auftreten.
+    """
 
     if split not in {"train", "validation"}:
         raise ValueError(
@@ -151,17 +181,16 @@ print("Testdaten wurden nicht geladen.")
 
 
 
-# --------------------------------------------------
-# Schritt 6: Imputation und Standardisierung
-# --------------------------------------------------
-
-# Fehlende Werte nur anhand der Trainingsdaten ersetzen
+# ---------------------------------------------------------------------------
+# 3. Imputation, Standardisierung und 3D-Umformung ohne Data Leakage
+# ---------------------------------------------------------------------------
+# Fehlende Werte ausschliesslich anhand der Trainingsdaten ersetzen.
 imputer = SimpleImputer(strategy="median")
 
 X_train_imputed = imputer.fit_transform(X_train)
 X_val_imputed = imputer.transform(X_val)
 
-# Standardisierung nur anhand der Trainingsdaten
+# Standardisierung ausschliesslich anhand der Trainingsdaten anpassen.
 scaler = StandardScaler()
 
 X_train_scaled = scaler.fit_transform(X_train_imputed)
@@ -194,11 +223,17 @@ print("Imputer und Scaler nur auf Training angepasst.")
 
 
 
-# --------------------------------------------------
-# Schritt 7: Transformer-Architektur
-# --------------------------------------------------
-
+# ---------------------------------------------------------------------------
+# 4. Transformer-Architektur definieren und prüfen
+# ---------------------------------------------------------------------------
 class WildfireTransformer(nn.Module):
+    """Transformer-Encoder-Architektur für die binäre Waldbrandprognose (4A).
+
+    Projiziert tägliche Eingabemerkmale in einen ``d_model``-dimensionalen
+    Merkmalsraum, ergänzt lernbare Positions-Embeddings über ``SEQ_LEN`` Tage,
+    aggregiert die Ausgabe des Encoders per Mean-Pooling über die Zeitachse und
+    berechnet daraus ein einzelnes Klassifikations-Logit.
+    """
 
     def __init__(
         self,
@@ -208,14 +243,23 @@ class WildfireTransformer(nn.Module):
         num_layers=2,
         dropout=0.2,
     ):
+        """Initialisiert Projektion, Positions-Embeddings, Encoder und Klassifikator.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            d_model: Interne Embedding-Dimension des Transformer-Encoders.
+            nhead: Anzahl der Self-Attention-Köpfe pro Encoder-Schicht.
+            num_layers: Anzahl gestapelter Transformer-Encoder-Schichten.
+            dropout: Dropout-Rate in Encoder-Schichten und Klassifikationskopf.
+        """
         super().__init__()
 
-        # Projektion der 25 Features auf 64 Dimensionen
+        # Projektion der Eingabemerkmale auf die Modell-Dimension d_model.
         self.input_projection = nn.Linear(
             num_features, d_model
         )
 
-        # Lernbare Positionsinformationen für 59 Tage
+        # Lernbare Positionsinformationen für 59 Tage.
         self.pos_embedding = nn.Parameter(
             torch.zeros(1, SEQ_LEN, d_model)
         )
@@ -224,7 +268,7 @@ class WildfireTransformer(nn.Module):
             self.pos_embedding, std=0.02
         )
 
-        # Transformer Encoder
+        # Transformer-Encoder-Schichten aufbauen.
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
             nhead=nhead,
@@ -241,7 +285,7 @@ class WildfireTransformer(nn.Module):
             enable_nested_tensor=False,
         )
 
-        # Klassifikationsschicht
+        # Klassifikationskopf für binäre Vorhersage.
         self.classifier = nn.Sequential(
             nn.LayerNorm(d_model),
             nn.Dropout(dropout),
@@ -249,21 +293,29 @@ class WildfireTransformer(nn.Module):
         )
 
     def forward(self, x):
+        """Berechnet Waldbrand-Logits für einen Batch aus 59-Tage-Sequenzen.
 
-        # x: (Batch, 59, 25)
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            1D-Tensor der Form ``(batch_size,)`` mit unskalierten Logits.
+        """
+
+        # x: (Batch, 59, Anzahl Features).
 
         x = self.input_projection(x)
 
-        # Positionsinformationen hinzufügen
+        # Positionsinformationen hinzufügen.
         x = x + self.pos_embedding
 
-        # Self-Attention über die Zeitreihe
+        # Self-Attention über die Zeitreihe anwenden.
         x = self.transformer(x)
 
-        # Informationen aller Tage zusammenfassen
+        # Informationen aller Tage per Mittelwert zusammenfassen.
         x = x.mean(dim=1)
 
-        # Waldbrand-Logit berechnen
+        # Waldbrand-Logit berechnen.
         logits = self.classifier(x)
 
         return logits.squeeze(-1)
@@ -296,11 +348,10 @@ print("Architekturprüfung erfolgreich!")
 
 
 
-# --------------------------------------------------
-# Schritt 8: Transformer 4A trainieren
-# --------------------------------------------------
-
-# Trainingsdaten in PyTorch-Tensoren umwandeln
+# ---------------------------------------------------------------------------
+# 5. Transformer-Modell 4A trainieren
+# ---------------------------------------------------------------------------
+# Trainingsdaten in PyTorch-Tensoren umwandeln.
 train_dataset = TensorDataset(
     torch.tensor(X_train_3d, dtype=torch.float32),
     torch.tensor(y_train, dtype=torch.float32),
@@ -368,10 +419,9 @@ print("\nTraining von Modell 4A abgeschlossen!")
 
 
 
-# --------------------------------------------------
-# Schritt 9: Validierung von Modell 4A
-# --------------------------------------------------
-
+# ---------------------------------------------------------------------------
+# 6. Validierung auf dem Jahr 2020 durchführen
+# ---------------------------------------------------------------------------
 model.eval()
 
 # Validierungsdaten in Tensoren umwandeln
@@ -432,11 +482,10 @@ print("\nTestdaten 2021-2022 wurden nicht verwendet.")
 
 
 
-# --------------------------------------------------
-# Schritt 10: Modell und Ergebnisse speichern
-# --------------------------------------------------
-
-# Ausgabeordner erstellen
+# ---------------------------------------------------------------------------
+# 7. Modell, Preprocessing, Kennzahlen und Lauf-Metadaten speichern
+# ---------------------------------------------------------------------------
+# Ausgabeordner erstellen.
 MODELS.mkdir(parents=True, exist_ok=True)
 REPORTS.mkdir(parents=True, exist_ok=True)
 

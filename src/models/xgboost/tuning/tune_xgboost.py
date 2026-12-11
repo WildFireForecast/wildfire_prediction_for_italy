@@ -1,3 +1,14 @@
+"""Führt das Hyperparameter-Tuning für die XGBoost-Varianten 2A und 2B durch.
+
+Dieses Skript sucht per zufälliger Stichprobe (``ParameterSampler`` mit
+``N_ITER=20`` und ``SEED=42``) nach den besten Hyperparametern für Variante
+``2A`` (Baseline mit LST aus ``data/processed/provisional/baseline/``) sowie
+Variante ``2B`` (mit Feature Engineering aus
+``data/processed/provisional/xgboost_2B/``). Die Modellauswahl erfolgt anhand
+der Validierungs-ROC-AUC (2020); die jeweils besten Modelle werden unter
+``models/xgboost/tuned/`` und alle Durchläufe sowie Bestparameter unter
+``reports/xgboost/tuning/`` gespeichert. Testdaten werden nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -10,10 +21,9 @@ from xgboost import XGBClassifier
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import ParameterSampler
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[4]
 
 DATA = ROOT / "data/processed/provisional"
@@ -26,10 +36,9 @@ REPORTS = ROOT / "reports/xgboost/tuning"
 MODELS.mkdir(parents=True, exist_ok=True)
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Hyperparameter-Suchraum
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Hyperparameter-Suchraum und Zufalls-Seed definieren
+# ---------------------------------------------------------------------------
 PARAM_GRID = {
     "n_estimators": [100, 200, 300, 500],
     "max_depth": [2, 3, 4, 5],
@@ -42,16 +51,31 @@ PARAM_GRID = {
 N_ITER = 20
 SEED = 42
 
-# ==========================================
-# 3. Beide Varianten definieren
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Varianten definieren und Hilfsfunktion zum Laden der Daten
+# ---------------------------------------------------------------------------
 VARIANTS = {
     "2A": BASELINE,
     "2B": FEATURE_2B,
 }
 
 def load_data(variant, split):
+    """Lädt und prüft Feature-Matrix und Binärlabels für Variante und Split.
+
+    Args:
+        variant: Modellvariante (``2A`` für Baseline mit LST oder ``2B`` für
+            erweiterte Features).
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+
+    Returns:
+        Tupel ``(X, y)`` mit nach ``sample_id`` sortiertem Feature-DataFrame
+        und zugehöriger Label-Series.
+
+    Raises:
+        ValueError: Falls Sample-IDs doppelt oder inkonsistent sind, Daten oder
+            Merkmale vollständig leer sind, Zielwerte ungültig sind oder
+            unendliche Eingabewerte vorkommen.
+    """
     folder = VARIANTS[variant]
 
     if variant == "2A":
@@ -86,10 +110,9 @@ def load_data(variant, split):
 
     return X, y
 
-# ==========================================
-# 4. Hyperparameter-Tuning
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Hyperparameter-Tuning für Varianten 2A und 2B durchführen
+# ---------------------------------------------------------------------------
 for variant in VARIANTS:
 
     print(f"\n=== XGBOOST TUNING MODELL {variant} ===")
@@ -152,10 +175,9 @@ for variant in VARIANTS:
             best_model = model
             best_params = params.copy()
 
-    # ======================================
-    # 5. Ergebnisse speichern
-    # ======================================
-
+    # -----------------------------------------------------------------------
+    # 5. Tuning-Ergebnisse, bestes Modell und Bestparameter speichern
+    # -----------------------------------------------------------------------
     results_df = pd.DataFrame(results).sort_values(
         "roc_auc", ascending=False
     )

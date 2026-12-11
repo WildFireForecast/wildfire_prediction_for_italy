@@ -1,3 +1,17 @@
+"""Führt das Hyperparameter-Tuning und den Export für LSTM-Modelle (3A/3B) durch.
+
+Dieses Skript testet ein vordefiniertes Hyperparameter-Raster (``hidden_size``,
+``lr``, ``batch_size`` und ``epochs``) für die Varianten ``3A`` (ohne LST) und
+``3B`` (mit LST) auf den 59-tägigen Eingabesequenzen aus
+``data/processed/provisional/`` (Fallback ``data/processed/``) sowie
+``data/processed/sample_split.csv``. Median-Imputation und Standard-Skalierung
+werden strikt auf Trainingsdaten (2006–2019) angepasst; die Modellauswahl
+erfolgt anhand der Validierungs-ROC-AUC (2020). Die jeweils besten Checkpoints
+und Preprocessing-Artefakte werden unter ``models/lstm/tuned/``, die
+Gesamtauswertung und Bestparameter unter ``reports/lstm/tuning/`` gespeichert.
+Testdaten (2021–2022) werden nicht verwendet.
+"""
+
 import copy
 import json
 import random
@@ -21,29 +35,40 @@ from sklearn.metrics import (
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
+# ---------------------------------------------------------------------------
+# 1. Konstanten und Hilfsfunktion für Reproduzierbarkeit definieren
+# ---------------------------------------------------------------------------
 SEED = 42
 SEQ_LEN = 59
 
 
 def set_seed(seed: int = SEED) -> None:
+    """Setzt Zufalls-Seeds für Python, NumPy und PyTorch für reproduzierbare Läufe.
+
+    Args:
+        seed: Ganzzahliger Zufalls-Seed.
+    """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
 
 
-# Projekt-Root (4 Ebenen hoch aus src/models/lstm/tuning/)
+# ---------------------------------------------------------------------------
+# 2. Projektpfade, Eingabekonfiguration und Split-Manifest laden
+# ---------------------------------------------------------------------------
+# Projekt-Root (4 Ebenen hoch aus src/models/lstm/tuning/).
 ROOT = Path(__file__).resolve().parents[4]
 
-# Datenpfad robust erkennen (falls Struktur angepasst wurde)
+# Datenpfad robust erkennen (falls Struktur angepasst wurde).
 DATA = ROOT / "data" / "processed" / "provisional"
 if not DATA.exists():
     DATA = ROOT / "data" / "processed"
 
-# Zielordner für getunte Modelle (analog zu models/transformer/tuned/)
+# Zielordner für getunte Modelle (analog zu models/transformer/tuned/).
 MODELS_TUNED = ROOT / "models" / "lstm" / "tuned"
 MODELS_TUNED.mkdir(parents=True, exist_ok=True)
 
-# Zielordner für Tuning-Berichte (passt sich bestehender Struktur an)
+# Zielordner für Tuning-Berichte (passt sich bestehender Struktur an).
 REPORTS = ROOT / "reports" / "lstm" / "tuning"
 if not (ROOT / "reports" / "lstm").exists() and (ROOT / "reports" / "tuning_lstm").exists():
     REPORTS = ROOT / "reports" / "tuning_lstm"
@@ -53,7 +78,20 @@ config = json.loads((DATA / "input_config.json").read_text(encoding="utf-8"))
 manifest = pd.read_csv(ROOT / "data" / "processed" / "sample_split.csv")
 
 
+# ---------------------------------------------------------------------------
+# 3. Hilfsfunktion zum Laden der Sequenzdaten
+# ---------------------------------------------------------------------------
 def load_sequence_data(split: str, features: list[str]):
+    """Lädt 59-Tage-Sequenzdaten und zugehörige Binärlabels für einen Split.
+
+    Args:
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+        features: Liste der zu ladenden Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X_2d, y)`` mit flacher 2D-Feature-Matrix der Form
+        ``(n_samples * SEQ_LEN, n_features)`` und dem Label-Array ``y``.
+    """
     df = pd.read_csv(DATA / f"{split}_sequences.csv")
     expected = manifest.loc[manifest["split"].eq(split)].set_index("sample_id").sort_index()
     df = df.sort_values(["sample_id", "time_idx"])
@@ -63,8 +101,25 @@ def load_sequence_data(split: str, features: list[str]):
     return X_2d, y
 
 
+# ---------------------------------------------------------------------------
+# 4. LSTM-Modellarchitektur definieren
+# ---------------------------------------------------------------------------
 class WildfireLSTM(nn.Module):
+    """Many-to-One-LSTM-Architektur für die binäre Waldbrandprognose (3A/3B).
+
+    Verarbeitet Eingabesequenzen über ``SEQ_LEN`` Tage und projiziert den
+    verborgenen Zustand des letzten Zeitschritts über Dropout und eine lineare
+    Schicht auf ein einzelnes Klassifikations-Logit.
+    """
     def __init__(self, num_features: int, hidden_size: int = 64, num_layers: int = 1, dropout: float = 0.2):
+        """Initialisiert die Schichten des LSTM-Klassifikators.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            hidden_size: Dimension des verborgenen LSTM-Zustands.
+            num_layers: Anzahl gestapelter LSTM-Schichten.
+            dropout: Dropout-Rate vor der linearen Ausgabeschicht.
+        """
         super().__init__()
         self.lstm = nn.LSTM(
             input_size=num_features,
@@ -76,12 +131,23 @@ class WildfireLSTM(nn.Module):
         self.fc = nn.Linear(hidden_size, 1)
 
     def forward(self, x):
+        """Berechnet Waldbrand-Logits für einen Batch aus 59-Tage-Sequenzen.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            1D-Tensor der Form ``(batch_size,)`` mit unskalierten Logits.
+        """
         lstm_out, _ = self.lstm(x)
         last_step = lstm_out[:, -1, :]
         out = self.dropout(last_step)
         return self.fc(out).squeeze(-1)
 
 
+# ---------------------------------------------------------------------------
+# 5. Hyperparameter-Raster definieren und Tuning für 3A und 3B durchführen
+# ---------------------------------------------------------------------------
 variants = [
     ("3A", "without_lst", config["features_without_lst"]),
     ("3B", "with_lst", config["features_with_lst"]),
@@ -108,7 +174,7 @@ for model_name, variant, features in variants:
     X_train_2d, y_train = load_sequence_data("train", features)
     X_val_2d, y_val = load_sequence_data("validation", features)
 
-    # Preprocessing strikt auf Trainingsdaten (2006-2019) fitten
+    # Preprocessing strikt auf Trainingsdaten (2006–2019) anpassen.
     imputer = SimpleImputer(strategy="median")
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(imputer.fit_transform(X_train_2d))
@@ -136,7 +202,7 @@ for model_name, variant, features in variants:
         criterion = nn.BCEWithLogitsLoss()
         optimizer = torch.optim.Adam(model.parameters(), lr=params["lr"])
 
-        # Training
+        # Training über die konfigurierten Epochen durchführen.
         model.train()
         for _ in range(params["epochs"]):
             for batch_x, batch_y in train_loader:
@@ -145,7 +211,7 @@ for model_name, variant, features in variants:
                 loss.backward()
                 optimizer.step()
 
-        # Validierung (2020)
+        # Validierung auf dem Jahr 2020 durchführen.
         model.eval()
         with torch.no_grad():
             probs = torch.sigmoid(model(torch.tensor(X_val_3d, dtype=torch.float32))).numpy()
@@ -173,13 +239,13 @@ for model_name, variant, features in variants:
             "average_precision": avg_prec,
         })
 
-        # Bestes Modell anhand ROC-AUC merken
+        # Bestes Modell anhand der Validierungs-ROC-AUC merken.
         if roc_auc > best_roc_auc:
             best_roc_auc = roc_auc
             best_state_dict = copy.deepcopy(model.state_dict())
             best_params = params
 
-    # Bestes getuntes Modell (.pt) und Preprocessing (.joblib) speichern
+    # Bestes getuntes Modell (.pt) und Preprocessing (.joblib) speichern.
     model_path = MODELS_TUNED / f"lstm_{model_name}_tuned.pt"
     prep_path = MODELS_TUNED / f"lstm_{model_name}_tuned_preprocessing.joblib"
 
@@ -218,7 +284,9 @@ for model_name, variant, features in variants:
 
     print(f"  => Bestes Modell {model_name} gespeichert (ROC-AUC: {best_roc_auc:.4f}): {model_path.name}")
 
-# Ergebnisse speichern
+# ---------------------------------------------------------------------------
+# 6. Tuning-Zusammenfassung und Bestparameter speichern und ausgeben
+# ---------------------------------------------------------------------------
 summary_df = pd.DataFrame(all_tuning_results).sort_values(by=["model", "roc_auc"], ascending=[True, False])
 summary_df.to_csv(REPORTS / "tuning_summary.csv", index=False)
 (REPORTS / "best_params.json").write_text(json.dumps(best_configs, indent=2), encoding="utf-8")

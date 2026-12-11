@@ -1,3 +1,16 @@
+"""Trainiert und evaluiert XGBoost-Modell 2B mit Feature Engineering.
+
+Dieses Skript lädt die erweiterten tabellarischen Datensätze mit 41 Merkmalen
+(27 Originalmerkmale aus Modell ``2A`` und 14 zeitliche Aggregationsmerkmale)
+aus ``data/processed/provisional/xgboost_2B/`` sowie die zugehörigen Labels aus
+``data/processed/provisional/baseline/``. Nach der Konsistenzprüfung gegen die
+Baseline-Eingaben von Modell ``2A`` wird ein ``XGBClassifier`` mit identischen
+Hyperparametern wie Modell ``2A`` trainiert. Das Modell wird unter
+``models/xgboost/baseline/xgboost_2B.joblib`` gespeichert; Validierungsmetriken,
+Vorhersagen, Konfusionsmatrix, Lauf-Metadaten und der Vergleich mit Modell
+``2A`` werden unter ``reports/xgboost/baseline_2B/`` abgelegt. Testdaten werden
+nicht verwendet.
+"""
 
 from pathlib import Path
 import json
@@ -19,10 +32,9 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-# ==========================================
-# 1. Projektpfade
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA = ROOT / "data/processed/provisional"
@@ -35,10 +47,9 @@ REPORTS = ROOT / "reports/xgboost/baseline_2B"
 MODELS.mkdir(parents=True, exist_ok=True)
 REPORTS.mkdir(parents=True, exist_ok=True)
 
-# ==========================================
-# 2. Feature-Konfiguration laden
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Feature-Konfiguration laden und prüfen
+# ---------------------------------------------------------------------------
 config = json.loads(
     (FEATURE_DATA / "feature_config.json").read_text(
         encoding="utf-8"
@@ -53,11 +64,24 @@ features = (
 if len(features) != 41 or len(set(features)) != 41:
     raise ValueError("Erwartet werden 41 eindeutige Features.")
 
-# ==========================================
-# 3. Daten laden und prüfen
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Daten laden, prüfen und gegen Modell 2A verifizieren
+# ---------------------------------------------------------------------------
 def load_data(split):
+    """Lädt und prüft Feature-Matrix und Binärlabels für einen Datensplit.
+
+    Args:
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+
+    Returns:
+        Tupel ``(X, y)`` mit nach ``sample_id`` sortiertem Feature-DataFrame
+        (41 Merkmale) und zugehöriger Label-Series.
+
+    Raises:
+        ValueError: Falls Sample-IDs doppelt oder inkonsistent sind, Spalten
+            abweichen, Daten oder Merkmale vollständig leer sind, Labels
+            ungültig sind oder unendliche Werte vorkommen.
+    """
     X = pd.read_csv(
         FEATURE_DATA / f"{split}_X.csv",
         index_col="sample_id",
@@ -120,11 +144,10 @@ print("Originalfeatures:", len(config["original_features"]))
 print("Neue Features:", len(config["engineered_features"]))
 print("Features insgesamt:", len(features))
 
-# ==========================================
-# 4. Modell definieren
-# ==========================================
-
-# Identische Hyperparameter wie Modell 2A
+# ---------------------------------------------------------------------------
+# 4. XGBoost-Modell definieren
+# ---------------------------------------------------------------------------
+# Identische Hyperparameter wie Modell 2A für fairen Feature-Vergleich.
 model = XGBClassifier(
     n_estimators=200,
     max_depth=4,
@@ -138,20 +161,18 @@ model = XGBClassifier(
     tree_method="hist",
 )
 
-# ==========================================
-# 5. Training
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. Modell trainieren
+# ---------------------------------------------------------------------------
 print("\nTrainiere Modell 2B ...", flush=True)
 
 model.fit(X_train, y_train)
 
 print("Training erfolgreich abgeschlossen.")
 
-# ==========================================
-# 6. Validierung
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 6. Validierung 2020 durchführen und Kennzahlen berechnen
+# ---------------------------------------------------------------------------
 probabilities = model.predict_proba(X_val)[:, 1]
 predictions = (probabilities >= 0.5).astype(int)
 
@@ -171,10 +192,9 @@ metrics = {
 
 summary = pd.DataFrame([metrics]).set_index("model")
 
-# ==========================================
-# 7. Ergebnisse speichern
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 7. Modell, Vorhersagen, Konfusionsmatrix und Lauf-Metadaten speichern
+# ---------------------------------------------------------------------------
 joblib.dump(
     model,
     MODELS / "xgboost_2B.joblib",
@@ -224,10 +244,9 @@ run_info = {
     encoding="utf-8",
 )
 
-# ==========================================
-# 8. Vergleich mit Modell 2A
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 8. Vergleich mit Modell 2A erstellen und Ergebnisse ausgeben
+# ---------------------------------------------------------------------------
 metrics_2A = pd.read_csv(
     ROOT / "reports/xgboost/baseline_2A/validation_metrics.csv",
     index_col="model",
