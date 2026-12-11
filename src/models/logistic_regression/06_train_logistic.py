@@ -1,3 +1,15 @@
+"""Trainiert und evaluiert die Logistic-Regression-Baselines (1A/1B) auf Train/Validation.
+
+Dieses Skript lädt die tabellarischen Baseline-Datensätze (letzter Eingabetag
+``time_idx=58``) für Training (2006–2019) und Validierung (2020) aus
+``data/processed/provisional/baseline/``, trainiert je eine Scikit-learn-Pipeline
+aus Median-Imputation, Standard-Skalierung und logistischer Regression für
+Variante ``1A`` (ohne LST) sowie Variante ``1B`` (mit LST) und speichert die
+trainierten Modelle unter ``models/provisional/`` sowie Validierungsvorhersagen,
+Konfusionsmatrizen, Kennzahlen und Lauf-Metadaten unter
+``reports/logistic_regression/baseline/``. Testdaten werden nicht verwendet.
+"""
+
 from pathlib import Path
 import json
 import warnings
@@ -24,6 +36,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 
+# ---------------------------------------------------------------------------
+# 1. Projektpfade, Eingabekonfiguration und Konvergenzprüfung einrichten
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data" / "processed" / "provisional" / "baseline"
 MODELS = ROOT / "models" / "provisional"
@@ -36,11 +51,30 @@ config = json.loads(
     (DATA.parent / "input_config.json").read_text(encoding="utf-8")
 )
 
-# Bei nicht abgeschlossenem Optimierungsverfahren anhalten.
+# Bei nicht abgeschlossenem Optimierungsverfahren sofort anhalten.
 warnings.filterwarnings("error", category=ConvergenceWarning)
 
 
+# ---------------------------------------------------------------------------
+# 2. Hilfsfunktion zum Laden und Validieren der tabellarischen Baseline-Splits
+# ---------------------------------------------------------------------------
 def load_data(split, variant, features):
+    """Lädt und prüft Eingabematrix und Binärlabels für einen Split und eine Variante.
+
+    Args:
+        split: Name des Datensplits (z. B. ``train`` oder ``validation``).
+        variant: Feature-Variante (``without_lst`` oder ``with_lst``).
+        features: Erwartete Liste der Feature-Spalten in exakter Reihenfolge.
+
+    Returns:
+        Tupel ``(X, y)`` mit nach ``sample_id`` sortiertem Feature-DataFrame
+        und zugehöriger Label-Series.
+
+    Raises:
+        ValueError: Falls Sample-IDs doppelt oder inkonsistent sind, Spalten
+            abweichen, Klassenlabels ungültig sind oder unendliche Werte
+            vorkommen.
+    """
     X = pd.read_csv(
         DATA / f"{split}_X_{variant}.csv",
         index_col="sample_id",
@@ -71,6 +105,9 @@ def load_data(split, variant, features):
     return X, y
 
 
+# ---------------------------------------------------------------------------
+# 3. Baseline-Varianten 1A (ohne LST) und 1B (mit LST) trainieren & evaluieren
+# ---------------------------------------------------------------------------
 results = []
 
 variants = [
@@ -103,7 +140,7 @@ for model_name, variant, features in variants:
 
     print(f"\nTrainiere Modell {model_name} ...", flush=True)
 
-    # Median, Skalierung und Modell nur aus Trainingsdaten lernen.
+    # Median, Skalierung und Modell ausschliesslich aus Trainingsdaten lernen.
     model.fit(X_train, y_train)
 
     positive_column = list(model.classes_).index(1)
@@ -124,6 +161,7 @@ for model_name, variant, features in variants:
         "average_precision": average_precision_score(y_val, probabilities),
     })
 
+    # Modellartefakt, Validierungsvorhersagen und Konfusionsmatrix speichern.
     joblib.dump(model, MODELS / f"logistic_{model_name}.joblib")
 
     pd.DataFrame({
@@ -145,6 +183,9 @@ for model_name, variant, features in variants:
     print(matrix.to_string())
 
 
+# ---------------------------------------------------------------------------
+# 4. Zusammenfassende Metriken und Lauf-Metadaten speichern und ausgeben
+# ---------------------------------------------------------------------------
 summary = pd.DataFrame(results).set_index("model")
 summary.to_csv(REPORTS / "validation_metrics.csv")
 
