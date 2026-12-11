@@ -1,8 +1,21 @@
+"""Vergleicht die acht Basis-Modellvarianten auf dem Validierungsset (2020).
+
+Dieses Skript lädt die gespeicherten Validierungsvorhersagen aller acht
+Modellvarianten (``1A``/``1B`` Logistic Regression, ``2A``/``2B`` XGBoost,
+``3A``/``3B`` LSTM, ``4A``/``4B`` Transformer) aus ``reports/``, prüft die
+exakte Übereinstimmung von Sample-IDs und Zielwerten, berechnet einheitliche
+Klassifikationsmetriken und speichert Vergleichstabelle sowie ROC- und
+Precision-Recall-Kurven unter ``reports/model_comparison/``. Testdaten
+werden nicht verwendet.
+"""
 
 from pathlib import Path
 import pandas as pd
 import numpy as np
 
+# ---------------------------------------------------------------------------
+# 1. Projektpfade und Vorhersagedateien der acht Basismodelle definieren
+# ---------------------------------------------------------------------------
 # Projektverzeichnis
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,6 +36,9 @@ MODEL_FILES = {
     "4B": REPORTS / "transformer/baseline/4B_validation_predictions.csv",
 }
 
+# ---------------------------------------------------------------------------
+# 2. Vergleichbarkeit, Datenintegrität und identische Sample-Basis prüfen
+# ---------------------------------------------------------------------------
 reference_ids = None
 reference_labels = None
 
@@ -100,10 +116,9 @@ print("Vergleichbarkeitspruefung erfolgreich!")
 print("Testdaten wurden nicht verwendet.")
 
 
-# ==================================================
-# SCHRITT 3: MODELLVERGLEICH BERECHNEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Klassifikationsmetriken berechnen und Vergleichstabelle speichern
+# ---------------------------------------------------------------------------
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -193,10 +208,9 @@ print(OUTPUT / "baseline_model_comparison.csv")
 print("Testdaten wurden nicht verwendet.")
 
 
-# ==================================================
-# SCHRITT 4: ROC- UND PRECISION-RECALL-KURVEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. ROC- und Precision-Recall-Kurven erstellen und als PNG speichern
+# ---------------------------------------------------------------------------
 import matplotlib.pyplot as plt
 
 from sklearn.metrics import (
