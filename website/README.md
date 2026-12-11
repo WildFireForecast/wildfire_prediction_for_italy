@@ -123,9 +123,9 @@ E2E-Tests bauen die Seite und starten `vite preview` automatisch. Sie verwenden 
 
 ## Deployment (GitHub Pages)
 
-Die Website ist eine rein statische Seite (`dist/`) mit relativen Pfaden und Hash-Routing; sie funktioniert unter jedem Unterpfad (getestet unter `/wildfire-prediction/`).
+Die Website ist eine rein statische Seite (`dist/`) mit relativen Pfaden und Hash-Routing; sie funktioniert unter jedem Unterpfad (getestet unter `/wildfire_prediction_for_italy/`).
 
-Die Website wird automatisch über `.github/workflows/deploy-website.yml` veröffentlicht, sobald Änderungen in `website/` auf `main` gepusht werden (oder manuell über *Actions → Run workflow*): **https://wildfireforecast.github.io/wildfire-prediction/**. Voraussetzung: *Settings → Pages → Source: GitHub Actions*. `website/deploy/github-pages.yml` ist die ursprüngliche Vorlage.
+Die Website wird automatisch über `.github/workflows/deploy-website.yml` veröffentlicht, sobald Änderungen in `website/` auf `main` gepusht werden (oder manuell über *Actions → Run workflow*): **https://wildfireforecast.github.io/wildfire_prediction_for_italy/**. Voraussetzung: *Settings → Pages → Source: GitHub Actions*. `website/deploy/github-pages.yml` ist die ursprüngliche Vorlage.
 
 Der Workflow führt `npm ci`, `npm test` und `npm run build` aus und verwendet die versionierten Daten in `public/data/` (der Python-Export wird in CI nicht ausgeführt).
 

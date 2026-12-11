@@ -5,7 +5,7 @@
  * Team names, profiles, programme and cohort were provided by the project team (the report only contains placeholders).
  */
 export const site = {
-  github: "https://github.com/WildFireForecast/wildfire-prediction",
+  github: "https://github.com/WildFireForecast/wildfire_prediction_for_italy",
   institution: "Fachhochschule Nordwestschweiz (FHNW)",
   module: "Maschinelles Lernen und wissensbasierte Systeme",
   programme: "BSc Business Artificial Intelligence",

@@ -1369,7 +1369,7 @@ Data · Machine Learning · Scientific Exploration
 
 **FHNW — Business Artificial Intelligence — 2026**
 
-[Interaktive Website](https://wildfireforecast.github.io/wildfire-prediction/)
+[Interaktive Website](https://wildfireforecast.github.io/wildfire_prediction_for_italy/)
 · [GitHub Repository](https://github.com/WildFireForecast/wildfire_prediction_for_italy])
 
 </div>

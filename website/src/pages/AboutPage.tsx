@@ -12,7 +12,7 @@ export default function AboutPage() {
   const fmt = useFormat();
   const passed = meta.validation.filter((v) => v.passed).length;
   const cmds = [
-    "git clone https://github.com/WildFireForecast/wildfire-prediction.git",
+    "git clone https://github.com/WildFireForecast/wildfire_prediction_for_italy.git",
     "python -m venv .venv && .venv/bin/pip install -r requirements.txt",
     ".venv/bin/python website/scripts/export_data.py",
     "cd website && npm install && npm run dev",
