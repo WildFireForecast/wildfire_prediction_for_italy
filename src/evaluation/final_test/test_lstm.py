@@ -1,3 +1,13 @@
+"""Führt die Modellprüfung und finale Testevaluation für die LSTM-Modelle (3A/3B) durch.
+
+Dieses Skript prüft im Standardmodus (ohne ``--execute``) die gespeicherten
+LSTM-Checkpoints und Vorverarbeitungs-Artefakte (``3A`` Baseline ohne LST mit
+25 Features, ``3B`` getunt mit LST und 27 Features) mithilfe einer künstlichen
+Dummy-Eingabe, ohne Testdaten zu laden. Mit dem Argument ``--execute`` und
+aktiver Freigabe über ``test_guard`` werden beide Modelle auf den
+59-Tage-Holdout-Testsequenzen (2021–2022) ausgewertet und die Vorhersagen
+sowie ``lstm_test_metrics.csv`` unter ``reports/final_test/`` gespeichert.
+"""
 
 from pathlib import Path
 import sys
@@ -12,10 +22,9 @@ from metrics import evaluate_predictions
 from test_guard import require_final_test_approval
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade und Konstanten für Sequenzlänge und Ausgabegerät definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA_DIR = ROOT / "data" / "processed" / "provisional"
@@ -26,10 +35,9 @@ SEQ_LEN = 59
 DEVICE = torch.device("cpu")
 
 
-# ==================================================
-# 2. AUSGEWÄHLTE MODELLVERSIONEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Ausgewählte Modellversionen (3A Baseline, 3B Tuned) konfigurieren
+# ---------------------------------------------------------------------------
 MODELS = {
     "3A": {
         "model": ROOT / "models/lstm/baseline/lstm_3A.pt",
@@ -48,11 +56,11 @@ MODELS = {
 }
 
 
-# ==================================================
-# 3. LSTM-ARCHITEKTUR
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. LSTM-Modellarchitektur für die binäre Sequenzklassifikation definieren
+# ---------------------------------------------------------------------------
 class WildfireLSTM(nn.Module):
+    """Sequentielles LSTM-Netzwerk zur binären Waldbrand-Klassifikation."""
 
     def __init__(
         self,
@@ -61,6 +69,14 @@ class WildfireLSTM(nn.Module):
         num_layers=1,
         dropout=0.2,
     ):
+        """Initialisiert LSTM-Encoder, Dropout-Schicht und linearen Ausgabekopf.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            hidden_size: Dimension des verborgenen LSTM-Zustands.
+            num_layers: Anzahl gestapelter LSTM-Schichten.
+            dropout: Dropout-Rate vor der abschliessenden linearen Schicht.
+        """
         super().__init__()
 
         self.lstm = nn.LSTM(
@@ -74,17 +90,40 @@ class WildfireLSTM(nn.Module):
         self.fc = nn.Linear(hidden_size, 1)
 
     def forward(self, x):
+        """Berechnet aus einer 3D-Sequenzeingabe den rohen Logit pro Sample.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            Eindimensionaler Logit-Tensor der Form ``(batch_size,)``.
+        """
         lstm_out, _ = self.lstm(x)
         last_step = lstm_out[:, -1, :]
         out = self.dropout(last_step)
         return self.fc(out).squeeze(-1)
 
 
-# ==================================================
-# 4. MODELL UND VORVERARBEITUNG LADEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Gespeicherten Checkpoint und Vorverarbeitung laden und prüfen
+# ---------------------------------------------------------------------------
 def load_model(name, settings):
+    """Lädt LSTM-Checkpoint samt Imputer/Scaler und prüft deren Konsistenz.
+
+    Args:
+        name: Modellschlüssel (``3A`` oder ``3B``).
+        settings: Konfigurations-Dictionary der Modellvariante aus ``MODELS``.
+
+    Returns:
+        Tupel ``(model, preprocessing, features, checkpoint)`` im
+        Evaluationsmodus (``eval``) auf ``DEVICE``.
+
+    Raises:
+        TypeError: Falls Imputer oder Scaler keine ``transform``-Methode bieten.
+        ValueError: Falls Feature-Anzahl, Feature-Reihenfolge oder
+            Sequenzlänge zwischen Checkpoint, Preprocessing und Konfiguration
+            abweichen.
+    """
 
     checkpoint = torch.load(
         settings["model"],
@@ -144,7 +183,7 @@ def load_model(name, settings):
         dropout=float(checkpoint.get("dropout", 0.2)),
     )
 
-    # Strikte Kontrolle der gespeicherten Modellgewichte
+    # Strikte Kontrolle der gespeicherten Modellgewichte.
     model.load_state_dict(
         checkpoint["model_state_dict"],
         strict=True,
@@ -156,11 +195,16 @@ def load_model(name, settings):
     return model, preprocessing, features, checkpoint
 
 
-# ==================================================
-# 5. MODELLE OHNE TESTDATEN PRÜFEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Modellprüfung ohne Zugriff auf Testdaten (Dummy-Vorwärtsdurchlauf)
+# ---------------------------------------------------------------------------
 def check_models():
+    """Prüft beide LSTM-Modelle per künstlichem Nulltensor ohne Testdaten.
+
+    Raises:
+        ValueError: Falls die Ausgabeform oder die numerischen Ausgabewerte
+            des Dummy-Durchlaufs ungültig sind.
+    """
 
     print("=" * 60)
     print("LSTM - MODELLPRÜFUNG")
@@ -174,7 +218,7 @@ def check_models():
             name, settings
         )
 
-        # Künstliche Eingabe: keine echten Daten
+        # Künstliche Eingabe: keinerlei echte Testdaten verwenden.
         dummy = torch.zeros(
             2, SEQ_LEN, len(features),
             dtype=torch.float32,
@@ -205,12 +249,24 @@ def check_models():
     print("Keine Testdaten verwendet.")
 
 
-# ==================================================
-# 6. TESTDATEN LADEN
-# NUR NACH WISSENSCHAFTLICHER FREIGABE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Testsequenzen und Labels laden (nur nach zentraler Freigabe)
+# ---------------------------------------------------------------------------
 def load_test_data(features):
+    """Lädt und validiert die 59-Tage-Testsequenzen gemäss Sample-Manifest.
+
+    Args:
+        features: Liste der erwarteten Feature-Spalten in Modellreihenfolge.
+
+    Returns:
+        Tupel ``(X, y, sample_ids)`` mit 2D-Feature-Matrix ``X`` (Zeilen für
+        alle Zeitschritte), 1D-Label-Array ``y`` und sortiertem Sample-Index.
+
+    Raises:
+        RuntimeError: Falls die finale Testevaluation nicht freigegeben ist.
+        ValueError: Falls Manifest, Sample-IDs, Zeitindizes, Features oder
+            numerische Werte fehlerhaft sind.
+    """
 
     require_final_test_approval()
 
@@ -291,11 +347,24 @@ def load_test_data(features):
     return X, y, expected.index
 
 
-# ==================================================
-# 7. FINALE TESTEVALUATION
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 7. Finale Testevaluation auf den Holdout-Daten (2021–2022)
+# ---------------------------------------------------------------------------
 def run_final_evaluation():
+    """Evaluiert die LSTM-Modelle 3A und 3B einmalig auf dem freigegebenen Testset.
+
+    Prüft vor dem Laden der Testdaten die zentrale Freigabe sowie das
+    CLI-Flag ``--execute``, transformiert die Sequenzen ausschliesslich mit
+    dem gespeicherten Imputer/Scaler, berechnet Wahrscheinlichkeiten und
+    Metriken und speichert alle Dateien erst nach erfolgreicher Auswertung
+    beider Varianten unter ``reports/final_test/``.
+
+    Raises:
+        RuntimeError: Falls die Freigabe fehlt oder ``--execute`` nicht
+            übergeben wurde.
+        ValueError: Falls Sample-IDs, Labels oder skalierte Eingabewerte
+            ungültig sind.
+    """
 
     require_final_test_approval()
 
@@ -338,8 +407,7 @@ def run_final_evaluation():
                     "Testlabels unterscheiden sich."
                 )
 
-        # Gespeicherte Vorverarbeitung verwenden.
-        # Kein fit() und kein erneutes Training.
+        # Gespeicherte Vorverarbeitung anwenden (kein fit() und kein Neutraining).
         X_imputed = prep["imputer"].transform(X)
         X_scaled = prep["scaler"].transform(X_imputed)
 
@@ -393,8 +461,7 @@ def run_final_evaluation():
         print(f"ROC-AUC: {metrics['roc_auc']:.4f}")
         print(f"F1-Score: {metrics['f1']:.4f}")
 
-    # Ergebnisse erst speichern, wenn beide Modelle
-    # erfolgreich ausgewertet wurden.
+    # Ergebnisse erst speichern, nachdem beide Modelle fehlerfrei evaluiert wurden.
     REPORT_DIR.mkdir(
         parents=True,
         exist_ok=True,
@@ -420,11 +487,11 @@ def run_final_evaluation():
     print("\nGespeichert unter:", REPORT_DIR)
 
 
-# ==================================================
-# 8. PROGRAMMSTART
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 8. Programmstart und Modussteuerung
+# ---------------------------------------------------------------------------
 def main():
+    """Startet je nach CLI-Argument die Modellprüfung oder die Testevaluation."""
 
     if "--execute" not in sys.argv:
         check_models()
