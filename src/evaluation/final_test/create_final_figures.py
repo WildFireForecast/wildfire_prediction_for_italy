@@ -1,3 +1,15 @@
+"""Erstellt die finalen Abschlussgrafiken für den unabhängigen Test (2021–2022).
+
+Dieses Skript lädt die konsolidierte Vergleichstabelle
+``reports/final_test/final_test_comparison.csv`` sowie die gespeicherten
+Testvorhersagen aller acht Modellvarianten (``1A``/``1B`` Logistic Regression,
+``2A``/``2B`` XGBoost, ``3A``/``3B`` LSTM, ``4A``/``4B`` Transformer), prüft
+die exakte Übereinstimmung aller 775 Sample-IDs und Zielwerte und speichert
+vier publikationsreife PNG-Grafiken (ROC-Kurven, Precision-Recall-Kurven,
+ROC-AUC/F1-Balkenvergleich und Konfusionsmatrizen) unter
+``reports/final_test/figures/``. Es werden weder Modelle trainiert noch erneut
+auf Testdaten ausgewertet.
+"""
 
 from pathlib import Path
 
@@ -17,10 +29,9 @@ from sklearn.metrics import (
 )
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade, Ausgabeverzeichnis und Anzeigenamen der Modelle definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 REPORT_DIR = ROOT / "reports/final_test"
@@ -47,11 +58,22 @@ MODEL_NAMES = {
 }
 
 
-# ==================================================
-# 2. GESPEICHERTE ERGEBNISSE LADEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Gespeicherte Vergleichstabelle und Testvorhersagen laden und validieren
+# ---------------------------------------------------------------------------
 def load_data():
+    """Lädt und prüft die finalen Vergleichs- und Vorhersagedaten aller acht Modelle.
+
+    Returns:
+        Tupel ``(comparison, predictions)`` mit dem Vergleichs-DataFrame aus
+        ``final_test_comparison.csv`` und einem Dictionary, das jeden
+        Modellschlüssel auf seinen nach ``sample_id`` sortierten
+        Vorhersage-DataFrame abbildet.
+
+    Raises:
+        ValueError: Falls Modelle fehlen oder Sample-Anzahl, Sample-IDs,
+            Zielwerte oder Wahrscheinlichkeiten inkonsistent bzw. ungültig sind.
+    """
 
     comparison = pd.read_csv(
         REPORT_DIR / "final_test_comparison.csv"
@@ -121,11 +143,15 @@ def load_data():
     return comparison, predictions
 
 
-# ==================================================
-# 3. ROC-KURVEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. ROC-Kurven aller acht Modellvarianten erzeugen und speichern
+# ---------------------------------------------------------------------------
 def plot_roc(predictions):
+    """Erstellt die ROC-Kurven aller acht Modelle und speichert ``roc_curves.png``.
+
+    Args:
+        predictions: Dictionary mit den validierten Testvorhersagen pro Modell.
+    """
 
     fig, ax = plt.subplots(figsize=(10, 7))
 
@@ -182,11 +208,15 @@ def plot_roc(predictions):
     plt.close(fig)
 
 
-# ==================================================
-# 4. PRECISION-RECALL-KURVEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Precision-Recall-Kurven aller acht Modellvarianten erzeugen und speichern
+# ---------------------------------------------------------------------------
 def plot_precision_recall(predictions):
+    """Erstellt die Precision-Recall-Kurven und speichert ``precision_recall_curves.png``.
+
+    Args:
+        predictions: Dictionary mit den validierten Testvorhersagen pro Modell.
+    """
 
     fig, ax = plt.subplots(figsize=(10, 7))
 
@@ -246,11 +276,16 @@ def plot_precision_recall(predictions):
     plt.close(fig)
 
 
-# ==================================================
-# 5. VERGLEICH ROC-AUC UND F1-SCORE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Horizontalen Balkenvergleich für ROC-AUC und F1-Score erstellen
+# ---------------------------------------------------------------------------
 def plot_comparison(comparison):
+    """Visualisiert ROC-AUC und F1-Score aller Modelle in ``model_comparison.png``.
+
+    Args:
+        comparison: DataFrame aus ``final_test_comparison.csv`` mit den
+            Spalten ``model``, ``roc_auc`` und ``f1``.
+    """
 
     df = comparison.sort_values(
         "roc_auc",
@@ -317,11 +352,15 @@ def plot_comparison(comparison):
     plt.close(fig)
 
 
-# ==================================================
-# 6. CONFUSION MATRICES
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. 2x4-Übersicht der Konfusionsmatrizen aller Modelle erstellen
+# ---------------------------------------------------------------------------
 def plot_confusion_matrices(predictions):
+    """Erzeugt alle acht Konfusionsmatrizen in ``confusion_matrices.png``.
+
+    Args:
+        predictions: Dictionary mit den validierten Testvorhersagen pro Modell.
+    """
 
     fig, axes = plt.subplots(
         2, 4,
@@ -395,11 +434,11 @@ def plot_confusion_matrices(predictions):
     plt.close(fig)
 
 
-# ==================================================
-# 7. HAUPTPROGRAMM
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 7. Hauptprogramm: Daten laden und alle vier Abschlussgrafiken erzeugen
+# ---------------------------------------------------------------------------
 def main():
+    """Lädt die finalen Testergebnisse und erzeugt alle vier Abschlussgrafiken."""
 
     print("=" * 60)
     print("WILDFIREFORECAST - FINALE GRAFIKEN")
