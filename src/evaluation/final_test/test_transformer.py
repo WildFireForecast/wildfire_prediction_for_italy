@@ -1,3 +1,13 @@
+"""Führt die Modellprüfung und finale Testevaluation für die Transformer-Modelle (4A/4B) durch.
+
+Dieses Skript prüft im Standardmodus (ohne ``--execute``) die gespeicherten,
+getunten Transformer-Checkpoints und Vorverarbeitungs-Artefakte (``4A`` ohne
+LST mit 25 Features, ``4B`` mit LST und 27 Features) mithilfe einer künstlichen
+Dummy-Eingabe, ohne Testdaten zu laden. Mit dem Argument ``--execute`` und
+aktiver Freigabe über ``test_guard`` werden beide Modelle batchweise auf den
+59-Tage-Holdout-Testsequenzen (2021–2022) ausgewertet und die Vorhersagen
+sowie ``transformer_test_metrics.csv`` unter ``reports/final_test/`` gespeichert.
+"""
 
 from pathlib import Path
 import sys
@@ -12,10 +22,9 @@ from metrics import evaluate_predictions
 from test_guard import require_final_test_approval
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade und Konstanten für Sequenzlänge und Ausgabegerät definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA_DIR = ROOT / "data/processed/provisional"
@@ -27,10 +36,9 @@ SEQ_LEN = 59
 DEVICE = torch.device("cpu")
 
 
-# ==================================================
-# 2. AUSGEWÄHLTE TRANSFORMER-MODELLE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Ausgewählte Transformer-Modelle (4A Tuned, 4B Tuned) konfigurieren
+# ---------------------------------------------------------------------------
 MODELS = {
     "4A": {
         "model": MODEL_DIR / "transformer_4A_tuned.pt",
@@ -53,12 +61,11 @@ MODELS = {
 }
 
 
-# ==================================================
-# 3. TRANSFORMER-ARCHITEKTUR
-# IDENTISCH MIT DEM TRAININGSSKRIPT
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Transformer-Architektur (identisch zum Trainingsskript) definieren
+# ---------------------------------------------------------------------------
 class WildfireTransformer(nn.Module):
+    """Transformer-Encoder mit Mean-Pooling zur binären Waldbrand-Klassifikation."""
 
     def __init__(
         self,
@@ -68,6 +75,15 @@ class WildfireTransformer(nn.Module):
         num_layers=2,
         dropout=0.2,
     ):
+        """Initialisiert Eingabeprojektion, Positions-Embedding, Encoder und Klassifikator.
+
+        Args:
+            num_features: Anzahl der Eingabemerkmale pro Zeitschritt.
+            d_model: Interne Embedding-Dimension des Transformer-Encoders.
+            nhead: Anzahl der Attention-Heads pro Encoder-Schicht.
+            num_layers: Anzahl gestapelter Transformer-Encoder-Schichten.
+            dropout: Dropout-Rate im Encoder und im Klassifikationskopf.
+        """
         super().__init__()
 
         self.input_projection = nn.Linear(
@@ -105,6 +121,14 @@ class WildfireTransformer(nn.Module):
         )
 
     def forward(self, x):
+        """Berechnet aus einer 3D-Sequenzeingabe den rohen Logit pro Sample.
+
+        Args:
+            x: Eingabetensor der Form ``(batch_size, seq_len, num_features)``.
+
+        Returns:
+            Eindimensionaler Logit-Tensor der Form ``(batch_size,)``.
+        """
 
         x = self.input_projection(x)
         x = x + self.pos_embedding
@@ -114,11 +138,25 @@ class WildfireTransformer(nn.Module):
         return self.classifier(x).squeeze(-1)
 
 
-# ==================================================
-# 4. MODELL UND PREPROCESSING LADEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Gespeicherten Checkpoint und Vorverarbeitung laden und prüfen
+# ---------------------------------------------------------------------------
 def load_model(name, settings):
+    """Lädt Transformer-Checkpoint samt Imputer/Scaler und prüft deren Konsistenz.
+
+    Args:
+        name: Modellschlüssel (``4A`` oder ``4B``).
+        settings: Konfigurations-Dictionary der Modellvariante aus ``MODELS``.
+
+    Returns:
+        Tupel ``(model, preprocessing, features, checkpoint)`` im
+        Evaluationsmodus (``eval``) auf ``DEVICE``.
+
+    Raises:
+        TypeError: Falls Imputer oder Scaler keine ``transform``-Methode bieten.
+        ValueError: Falls Feature-Anzahl, Feature-Reihenfolge, Sequenzlänge
+            oder Architekturparameter ungültig sind.
+    """
 
     checkpoint = torch.load(
         settings["model"],
@@ -187,7 +225,7 @@ def load_model(name, settings):
         dropout=float(checkpoint.get("dropout", 0.2)),
     )
 
-    # Gespeicherte Gewichte vollständig rekonstruieren
+    # Gespeicherte Gewichte vollständig und strikt rekonstruieren.
     model.load_state_dict(
         checkpoint["model_state_dict"],
         strict=True,
@@ -199,11 +237,16 @@ def load_model(name, settings):
     return model, preprocessing, features, checkpoint
 
 
-# ==================================================
-# 5. SICHERE MODELLPRÜFUNG OHNE TESTDATEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Sichere Modellprüfung ohne Zugriff auf Testdaten (Dummy-Vorwärtsdurchlauf)
+# ---------------------------------------------------------------------------
 def check_models():
+    """Prüft beide Transformer-Modelle per künstlichem Nulltensor ohne Testdaten.
+
+    Raises:
+        ValueError: Falls die Ausgabeform oder die numerischen Ausgabewerte
+            des Dummy-Durchlaufs ungültig sind.
+    """
 
     print("=" * 60)
     print("TRANSFORMER - MODELLPRÜFUNG")
@@ -217,7 +260,7 @@ def check_models():
             name, settings
         )
 
-        # Künstliche Eingabedaten
+        # Künstliche Eingabedaten: keinerlei echte Testdaten verwenden.
         dummy = torch.zeros(
             2,
             SEQ_LEN,
@@ -252,12 +295,24 @@ def check_models():
     print("Keine Testdaten verwendet.")
 
 
-# ==================================================
-# 6. TESTSEQUENZEN LADEN
-# NUR NACH WISSENSCHAFTLICHER FREIGABE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Testsequenzen und Labels laden (nur nach zentraler Freigabe)
+# ---------------------------------------------------------------------------
 def load_test_data(features):
+    """Lädt und validiert die 59-Tage-Testsequenzen gemäss Sample-Manifest.
+
+    Args:
+        features: Liste der erwarteten Feature-Spalten in Modellreihenfolge.
+
+    Returns:
+        Tupel ``(X, y, sample_ids)`` mit 2D-Feature-Matrix ``X`` (Zeilen für
+        alle Zeitschritte), 1D-Label-Array ``y`` und sortiertem Sample-Index.
+
+    Raises:
+        RuntimeError: Falls die finale Testevaluation nicht freigegeben ist.
+        ValueError: Falls Manifest, Sample-IDs, Zeitindizes, Features oder
+            numerische Werte fehlerhaft sind.
+    """
 
     require_final_test_approval()
 
@@ -351,11 +406,24 @@ def load_test_data(features):
     return X, y, expected.index
 
 
-# ==================================================
-# 7. FINALE TESTEVALUATION
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 7. Finale Testevaluation auf den Holdout-Daten (2021–2022)
+# ---------------------------------------------------------------------------
 def run_final_evaluation():
+    """Evaluiert die Transformer-Modelle 4A und 4B einmalig auf dem Testset.
+
+    Prüft vor dem Laden der Testdaten die zentrale Freigabe sowie das
+    CLI-Flag ``--execute``, transformiert die Sequenzen ausschliesslich mit
+    dem gespeicherten Imputer/Scaler, führt die Inferenz in 64er-Batches aus
+    und speichert Vorhersagen sowie ``transformer_test_metrics.csv`` erst nach
+    fehlerfreier Auswertung beider Varianten unter ``reports/final_test/``.
+
+    Raises:
+        RuntimeError: Falls die Freigabe fehlt oder ``--execute`` nicht
+            übergeben wurde.
+        ValueError: Falls Sample-IDs, Labels oder skalierte Eingabewerte
+            ungültig sind.
+    """
 
     require_final_test_approval()
 
@@ -401,8 +469,7 @@ def run_final_evaluation():
                     "Testlabels unterscheiden sich."
                 )
 
-        # Gespeicherte Vorverarbeitung
-        # ausschliesslich mit transform() anwenden.
+        # Gespeicherte Vorverarbeitung ausschliesslich mit transform() anwenden.
         X_imputed = prep["imputer"].transform(X)
         X_scaled = prep["scaler"].transform(
             X_imputed
@@ -424,7 +491,7 @@ def run_final_evaluation():
             len(features),
         )
 
-        # Batchweise Vorhersage zur Speicherbegrenzung
+        # Batchweise Vorhersage zur Speicherbegrenzung.
         scores_list = []
 
         model.eval()
@@ -481,8 +548,7 @@ def run_final_evaluation():
             f"F1-Score: {metrics['f1']:.4f}"
         )
 
-    # Ergebnisse erst nach erfolgreicher
-    # Auswertung beider Varianten speichern.
+    # Ergebnisse erst nach erfolgreicher Auswertung beider Varianten speichern.
     REPORT_DIR.mkdir(
         parents=True,
         exist_ok=True,
@@ -509,11 +575,11 @@ def run_final_evaluation():
     print("\nGespeichert unter:", REPORT_DIR)
 
 
-# ==================================================
-# 8. PROGRAMMSTART
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 8. Programmstart und Modussteuerung
+# ---------------------------------------------------------------------------
 def main():
+    """Startet je nach CLI-Argument die Modellprüfung oder die Testevaluation."""
 
     if "--execute" not in sys.argv:
         check_models()
