@@ -1,3 +1,13 @@
+"""Führt die Modellprüfung und finale Testevaluation für Logistic Regression (1A/1B) durch.
+
+Dieses Skript prüft im Standardmodus (ohne ``--execute``) die gespeicherten
+Logistic-Regression-Pipelines (``1A`` ohne LST, ``1B`` mit LST) anhand von
+``data/processed/provisional/input_config.json``, ohne Testdaten zu laden.
+Mit dem Argument ``--execute`` und aktiver Freigabe über ``test_guard``
+werden beide Modelle auf den Holdout-Testdaten (2021–2022) ausgewertet und
+die Vorhersagen sowie ``logistic_test_metrics.csv`` unter
+``reports/final_test/`` gespeichert.
+"""
 
 from pathlib import Path
 import json
@@ -11,10 +21,9 @@ from metrics import evaluate_predictions
 from test_guard import require_final_test_approval
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade für Modelle, Eingabedaten und Berichte definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 MODEL_DIR = (
@@ -30,10 +39,9 @@ BASELINE_DIR = DATA_DIR / "baseline"
 REPORT_DIR = ROOT / "reports" / "final_test"
 
 
-# ==================================================
-# 2. AUSGEWÄHLTE MODELLE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Ausgewählte Modellvarianten (1A ohne LST, 1B mit LST) konfigurieren
+# ---------------------------------------------------------------------------
 MODELS = {
     "1A": {
         "path": MODEL_DIR / "logistic_1A.joblib",
@@ -48,11 +56,20 @@ MODELS = {
 }
 
 
-# ==================================================
-# 3. MODELLE OHNE TESTDATEN PRÜFEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Modellprüfung ohne Zugriff auf Testdaten
+# ---------------------------------------------------------------------------
 def check_models():
+    """Lädt beide Logistic-Regression-Modelle und prüft deren Feature-Signatur.
+
+    Kontrolliert ohne Laden der Testdaten, ob ``predict_proba`` vorhanden ist
+    und ob Anzahl sowie Reihenfolge der erwarteten Merkmale exakt mit
+    ``input_config.json`` übereinstimmen.
+
+    Raises:
+        TypeError: Falls ``predict_proba`` am geladenen Modell fehlt.
+        ValueError: Falls Feature-Anzahl oder Feature-Reihenfolge abweichen.
+    """
 
     print("=" * 60)
     print("LOGISTISCHE REGRESSION - MODELLPRÜFUNG")
@@ -98,14 +115,26 @@ def check_models():
     print("Keine Testdaten verwendet.")
 
 
-# ==================================================
-# 4. FINALE TESTEVALUATION
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Finale Testevaluation auf den Holdout-Daten (2021–2022)
+# ---------------------------------------------------------------------------
 def run_final_evaluation():
+    """Evaluiert die Modelle 1A und 1B einmalig auf dem freigegebenen Testset.
 
-    # WICHTIG:
-    # Freigabe erfolgt VOR dem Laden der Testdaten.
+    Prüft vor dem Laden der Testdaten die zentrale Freigabe sowie das
+    CLI-Flag ``--execute``, validiert Sample-IDs, Labels und Feature-Spalten,
+    berechnet die Testmetriken und speichert sowohl die individuellen
+    Vorhersagen als auch ``logistic_test_metrics.csv`` unter
+    ``reports/final_test/``.
+
+    Raises:
+        RuntimeError: Falls die Freigabe fehlt oder ``--execute`` nicht
+            übergeben wurde.
+        ValueError: Falls Sample-IDs, Labels, Feature-Spalten oder Werte
+            ungültig sind.
+    """
+
+    # WICHTIG: Freigabe erfolgt vor dem Laden der Testdaten.
     require_final_test_approval()
 
     if "--execute" not in sys.argv:
@@ -122,7 +151,7 @@ def run_final_evaluation():
         )
     )
 
-    # Zielwerte aller Testsamples
+    # Zielwerte aller Testsamples laden und validieren.
     y = pd.read_csv(
         BASELINE_DIR / "test_y.csv",
         index_col="sample_id",
@@ -161,7 +190,7 @@ def run_final_evaluation():
             index_col="sample_id",
         ).sort_index()
 
-        # Sample-Zuordnung sicherstellen
+        # Sample-Zuordnung sicherstellen.
         if X.empty or X.index.has_duplicates:
             raise ValueError(
                 f"{name}: Ungültige Sample-IDs."
@@ -172,7 +201,7 @@ def run_final_evaluation():
                 f"{name}: Test-Sample-IDs stimmen nicht."
             )
 
-        # Feature-Reihenfolge sicherstellen
+        # Feature-Reihenfolge und numerische Integrität sicherstellen.
         if list(X.columns) != expected_features:
             raise ValueError(
                 f"{name}: Feature-Reihenfolge stimmt nicht."
@@ -194,8 +223,7 @@ def run_final_evaluation():
                 f"{name}: Unendliche Feature-Werte."
             )
 
-        # Keine neue Anpassung der Vorverarbeitung:
-        # Bereits trainierte Pipeline verwenden.
+        # Keine neue Anpassung der Vorverarbeitung: trainierte Pipeline nutzen.
         probabilities = model.predict_proba(X)[:, 1]
 
         metrics = evaluate_predictions(
@@ -210,7 +238,7 @@ def run_final_evaluation():
             np.asarray(probabilities) >= 0.5
         ).astype(int)
 
-        # Individuelle Vorhersagen speichern
+        # Individuelle Vorhersagen als CSV speichern.
         REPORT_DIR.mkdir(
             parents=True,
             exist_ok=True,
@@ -238,7 +266,7 @@ def run_final_evaluation():
             f"F1-Score: {metrics['f1']:.4f}"
         )
 
-    # Gemeinsame Ergebnistabelle
+    # Gemeinsame Ergebnistabelle über beide Varianten speichern.
     results_df = pd.DataFrame(all_results)
 
     results_df.to_csv(
@@ -255,18 +283,18 @@ def run_final_evaluation():
     print(REPORT_DIR)
 
 
-# ==================================================
-# 5. PROGRAMMSTART
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Programmstart und Modussteuerung
+# ---------------------------------------------------------------------------
 def main():
+    """Startet je nach CLI-Argument die Modellprüfung oder die Testevaluation."""
 
-    # Ohne --execute werden nur Modelle geprüft.
+    # Ohne --execute werden ausschliesslich die Modelle geprüft.
     if "--execute" not in sys.argv:
         check_models()
         return
 
-    # Mit --execute greift die Freigabeprüfung.
+    # Mit --execute greift die Freigabeprüfung für die finale Evaluation.
     run_final_evaluation()
 
 
