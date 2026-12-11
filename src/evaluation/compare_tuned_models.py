@@ -1,3 +1,15 @@
+"""Vergleicht Baseline- und getunte Modellvarianten auf dem Validierungsset (2020).
+
+Dieses Skript lädt die gespeicherten Baseline-Ergebnisse aus
+``reports/model_comparison/baseline_model_comparison.csv``, wertet die
+getunten Validierungsvorhersagen für XGBoost (``2A``, ``2B``) und Transformer
+(``4A``, ``4B``) gegen dieselbe Sample-Referenz aus und ergänzt die beste
+getunte LSTM-Konfiguration aus ``reports/lstm/tuning/tuning_summary.csv``.
+Anschliessend werden der Gesamtvergleich (``all_model_comparison.csv``), die
+ROC-AUC-Verbesserungen (``tuning_improvements.csv``) sowie ein Balkendiagramm
+(``baseline_vs_tuned_auc.png``) unter ``reports/model_comparison/`` gespeichert.
+Testdaten werden nicht verwendet.
+"""
 
 from pathlib import Path
 
@@ -14,10 +26,9 @@ from sklearn.metrics import (
     average_precision_score,
 )
 
-# ==========================================
-# 1. PROJEKTPFADE
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade definieren und Baseline-Vergleichstabelle laden
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[2]
 REPORTS = ROOT / "reports"
 OUTPUT = REPORTS / "model_comparison"
@@ -39,10 +50,9 @@ baseline["version"] = "baseline"
 
 results = [baseline]
 
-# ==========================================
-# 2. XGBOOST UND TRANSFORMER - TUNED
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 2. Getunte Vorhersagen für XGBoost und Transformer prüfen und auswerten
+# ---------------------------------------------------------------------------
 tuned_files = {
     "2A": REPORTS / "xgboost/tuning/2A_tuned_validation_predictions.csv",
     "2B": REPORTS / "xgboost/tuning/2B_tuned_validation_predictions.csv",
@@ -50,7 +60,7 @@ tuned_files = {
     "4B": REPORTS / "transformer/tuning/4B_best_validation_predictions.csv",
 }
 
-# Referenz zur Pruefung gleicher Samples
+# Referenz zur Prüfung identischer Sample-IDs und Zielwerte.
 reference = pd.read_csv(
     REPORTS / "logistic_regression/baseline/1A_validation_predictions.csv",
     index_col=0,
@@ -105,10 +115,9 @@ for name, path in tuned_files.items():
 
 results.append(pd.DataFrame(tuned_results))
 
-# ==========================================
-# 3. LSTM - TUNING-ZUSAMMENFASSUNG
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 3. Beste getunte LSTM-Konfiguration je Variante aus Zusammenfassung laden
+# ---------------------------------------------------------------------------
 lstm = pd.read_csv(
     REPORTS / "lstm/tuning/tuning_summary.csv"
 )
@@ -118,7 +127,7 @@ required = {"model", "roc_auc", "accuracy", "f1"}
 if not required.issubset(lstm.columns):
     raise ValueError("LSTM-Tuning-Spalten fehlen.")
 
-# Beste Konfiguration je Modell nach ROC-AUC
+# Beste Konfiguration je Modell nach ROC-AUC auswählen.
 lstm_best = (
     lstm.sort_values("roc_auc", ascending=False)
     .drop_duplicates(subset="model")
@@ -127,7 +136,7 @@ lstm_best = (
 
 lstm_best["version"] = "tuned"
 
-# Diese Kennzahlen sind nicht in der Datei vorhanden
+# Nicht in der LSTM-Zusammenfassung enthaltene Metriken als NaN ergänzen.
 lstm_best["precision"] = np.nan
 lstm_best["recall"] = np.nan
 lstm_best["average_precision"] = np.nan
@@ -142,10 +151,9 @@ results.append(
     ]
 )
 
-# ==========================================
-# 4. GESAMTVERGLEICH
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 4. Gesamtvergleich zusammenführen, sortieren und als CSV speichern
+# ---------------------------------------------------------------------------
 comparison = pd.concat(
     results, ignore_index=True
 )
@@ -169,10 +177,9 @@ print(
     ].round(4).to_string(index=False)
 )
 
-# ==========================================
-# 5. VERBESSERUNG DURCH TUNING
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 5. ROC-AUC-Verbesserung durch Hyperparameter-Tuning berechnen und speichern
+# ---------------------------------------------------------------------------
 base_auc = baseline.set_index("model")["roc_auc"]
 
 tuned_auc = comparison.loc[
@@ -187,7 +194,7 @@ improvement = pd.DataFrame({
 
 improvement["difference"] = (
     improvement["tuned_auc"]
-    - improvement["baseline_auc"]
+- improvement["baseline_auc"]
 )
 
 improvement.to_csv(
@@ -199,10 +206,9 @@ print(" VERBESSERUNG DURCH TUNING")
 print("===================================")
 print(improvement.round(4).to_string())
 
-# ==========================================
-# 6. GRAFIK ERSTELLEN
-# ==========================================
-
+# ---------------------------------------------------------------------------
+# 6. Vergleichsgrafik (Baseline vs. Tuned ROC-AUC) erstellen und speichern
+# ---------------------------------------------------------------------------
 fig, ax = plt.subplots(figsize=(10, 6))
 
 models = improvement.index.tolist()
