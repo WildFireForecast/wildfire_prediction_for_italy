@@ -1,3 +1,16 @@
+"""Konsolidiert und verifiziert die finalen Testergebnisse aller acht Modellvarianten.
+
+Dieses Skript lädt die gespeicherten Testvorhersagen
+(``<modell>_test_predictions.csv``) sowie die modellspezifischen
+Metrikdateien aus ``reports/final_test/`` für alle acht Varianten
+(``1A``/``1B`` Logistic Regression, ``2A``/``2B`` XGBoost, ``3A``/``3B`` LSTM,
+``4A``/``4B`` Transformer). Es prüft die vollständige Übereinstimmung aller
+775 Sample-IDs und Zielwerte, rechnet alle Kennzahlen über
+``metrics.evaluate_predictions`` gegen die gespeicherten Werte nach und
+speichert erst nach bestandener Kontrolle die gemeinsame Rangliste unter
+``reports/final_test/final_test_comparison.csv``. Es werden weder Modelle
+trainiert noch erneut auf Testdaten ausgewertet.
+"""
 
 from pathlib import Path
 
@@ -7,10 +20,9 @@ import pandas as pd
 from metrics import evaluate_predictions
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade und erwartete Testset-Grösse definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 REPORT_DIR = ROOT / "reports/final_test"
@@ -22,10 +34,9 @@ OUTPUT_FILE = (
 EXPECTED_SAMPLES = 775
 
 
-# ==================================================
-# 2. MODELLDEFINITIONEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Metadaten und Metrik-Quelldateien aller acht Modellvarianten festlegen
+# ---------------------------------------------------------------------------
 MODELS = {
     "1A": {
         "family": "Logistische Regression",
@@ -78,11 +89,23 @@ MODELS = {
 }
 
 
-# ==================================================
-# 3. GESPEICHERTE KENNZAHLEN LADEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Gespeicherte Metrikzeile pro Modellvariante laden
+# ---------------------------------------------------------------------------
 def load_saved_metrics(model_name, settings):
+    """Liest die gespeicherte Ergebniszeile eines Modells aus der Metrik-CSV.
+
+    Args:
+        model_name: Modellschlüssel (z. B. ``1A``, ``2B``, ``4B``).
+        settings: Konfigurations-Dictionary der Modellvariante aus ``MODELS``.
+
+    Returns:
+        Pandas-Series mit der eindeutig zugeordneten Metrikzeile.
+
+    Raises:
+        FileNotFoundError: Falls die Metrik-Quelldatei fehlt.
+        ValueError: Falls nicht genau eine Zeile für ``model_name`` existiert.
+    """
 
     path = REPORT_DIR / settings["source"]
 
@@ -104,11 +127,28 @@ def load_saved_metrics(model_name, settings):
     return selected.iloc[0]
 
 
-# ==================================================
-# 4. VORHERSAGEN VALIDIEREN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Gespeicherte Testvorhersagen laden und vollständig validieren
+# ---------------------------------------------------------------------------
 def load_predictions(model_name):
+    """Lädt und prüft die gespeicherte Testvorhersage-Datei eines Modells.
+
+    Validiert Spalten, Sample-Anzahl (``EXPECTED_SAMPLES``), Eindeutigkeit
+    der Sample-IDs, fehlende Werte, Wertebereiche sowie die Konsistenz der
+    Binärvorhersagen mit dem Schwellenwert ``0.5``.
+
+    Args:
+        model_name: Modellschlüssel (z. B. ``1A`` bis ``4B``).
+
+    Returns:
+        Nach ``sample_id`` sortierter DataFrame mit ``label``, ``score`` und
+        ``prediction``.
+
+    Raises:
+        FileNotFoundError: Falls die Vorhersagedatei nicht existiert.
+        ValueError: Falls Struktur, Sample-Anzahl, Wertebereiche oder
+            Schwellenwert-Zuordnung fehlerhaft sind.
+    """
 
     path = (
         REPORT_DIR
@@ -185,15 +225,28 @@ def load_predictions(model_name):
     return df
 
 
-# ==================================================
-# 5. KENNZAHLEN ABGLEICHEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Neu berechnete Kennzahlen gegen gespeicherte Metriken abgleichen
+# ---------------------------------------------------------------------------
 def verify_metrics(
     model_name,
     predictions,
     saved,
 ):
+    """Prüft, ob die gespeicherten Metriken exakt zu den Vorhersagen passen.
+
+    Args:
+        model_name: Modellschlüssel.
+        predictions: Validierter Vorhersage-DataFrame aus ``load_predictions``.
+        saved: Gespeicherte Metrikzeile aus ``load_saved_metrics``.
+
+    Returns:
+        Dictionary mit den neu berechneten, verifizierten Kennzahlen.
+
+    Raises:
+        ValueError: Falls eine Kennzahl fehlt oder ausserhalb der Toleranz
+            ``1e-7`` abweicht.
+    """
 
     calculated = evaluate_predictions(
         model_name,
@@ -227,11 +280,17 @@ def verify_metrics(
     return calculated
 
 
-# ==================================================
-# 6. HAUPTAUSWERTUNG
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Hauptauswertung: alle acht Modelle prüfen und Vergleichstabelle erzeugen
+# ---------------------------------------------------------------------------
 def main():
+    """Verifiziert alle acht Testmodelle, erstellt die Rangliste und druckt den Bericht.
+
+    Raises:
+        FileNotFoundError: Falls eine Vorhersage- oder Metrikdatei fehlt.
+        ValueError: Falls Sample-IDs, Zielwerte oder Kennzahlen zwischen den
+            Modellen voneinander abweichen.
+    """
 
     print("=" * 65)
     print("WILDFIREFORECAST - FINALE MODELLERGEBNISSE")
@@ -251,7 +310,7 @@ def main():
 
         predictions = load_predictions(model_name)
 
-        # Identische Samples und Labels sicherstellen
+        # Identische Sample-IDs und Zielwerte über alle Modelle sicherstellen.
         if reference_ids is None:
 
             reference_ids = predictions.index.copy()
@@ -307,10 +366,9 @@ def main():
         print("Sample-Zuordnung: OK")
         print("Kennzahlen: OK")
 
-    # ==================================================
-    # 7. GEMEINSAME VERGLEICHSTABELLE
-    # ==================================================
-
+    # -----------------------------------------------------------------------
+    # 7. Gemeinsame Vergleichstabelle nach ROC-AUC sortieren und speichern
+    # -----------------------------------------------------------------------
     comparison = pd.DataFrame(results)
 
     comparison = comparison.sort_values(
@@ -346,17 +404,15 @@ def main():
 
     comparison = comparison[display_columns]
 
-    # Erst nach erfolgreicher Kontrolle aller
-    # acht Modelle wird die Tabelle gespeichert.
+    # Erst nach erfolgreicher Kontrolle aller acht Modelle speichern.
     comparison.to_csv(
         OUTPUT_FILE,
         index=False,
     )
 
-    # ==================================================
-    # 8. ABSCHLUSSBERICHT
-    # ==================================================
-
+    # -----------------------------------------------------------------------
+    # 8. Zusammenfassenden Abschlussbericht im Terminal ausgeben
+    # -----------------------------------------------------------------------
     print("\n" + "=" * 65)
     print("ALLE ACHT MODELLE ERFOLGREICH KONTROLLIERT")
     print("=" * 65)
@@ -403,9 +459,8 @@ def main():
     print("Nur bereits gespeicherte Ergebnisse ausgewertet.")
 
 
-# ==================================================
-# 9. PROGRAMMSTART
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 9. Programmstart
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     main()
