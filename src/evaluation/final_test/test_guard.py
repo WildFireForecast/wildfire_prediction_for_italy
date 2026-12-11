@@ -1,24 +1,26 @@
+"""Zentrale Freigabe-Steuerung für die finale Evaluation auf den Testdaten (2021–2022).
 
-"""
-WildFireForecast
-
-Zentrale Freigabe für die finale Evaluation
-auf den unabhängigen Testdaten 2021–2022.
-
-Die Ergebnisse werden als binäre Klassifikation
-der Mesogeos-Waldbrand-Samples interpretiert.
-
-Die zeitlichen Einschränkungen der Zieldefinition
-werden im wissenschaftlichen Bericht dokumentiert.
+Dieses Hilfsmodul stellt den Schutzmechanismus für die finale Holdout-Evaluation
+im Projekt WildFireForecast bereit. Die Ergebnisse werden als binäre
+Klassifikation der Mesogeos-Waldbrand-Samples interpretiert; zeitliche
+Einschränkungen der Zieldefinition werden im wissenschaftlichen Bericht
+dokumentiert.
 """
 
-# Nur nach ausdrücklicher Teamfreigabe aktivieren.
+# ---------------------------------------------------------------------------
+# 1. Zentrales Freigabe-Flag (nur nach ausdrücklicher Teamfreigabe aktivieren)
+# ---------------------------------------------------------------------------
 FINAL_TEST_APPROVED = False
 
 
+# ---------------------------------------------------------------------------
+# 2. Schutzfunktion gegen versehentlichen Zugriff auf das Testset
+# ---------------------------------------------------------------------------
 def require_final_test_approval():
-    """
-    Verhindert Testdatenzugriff ohne Freigabe.
+    """Verhindert den Zugriff auf die Testdaten ohne explizite Freigabe.
+
+    Raises:
+        RuntimeError: Falls ``FINAL_TEST_APPROVED`` auf ``False`` steht.
     """
 
     if not FINAL_TEST_APPROVED:
