@@ -1,3 +1,14 @@
+"""Führt die Modellprüfung und finale Testevaluation für XGBoost (2A/2B) durch.
+
+Dieses Skript prüft im Standardmodus (ohne ``--execute``) die gespeicherten,
+getunten XGBoost-Modelle (``2A`` mit 27 Basisfeatures, ``2B`` mit 41 Features
+inkl. 14 aggregierter Zeitreihen-Features) gegen die Trainings-Feature-Reihenfolge,
+ohne Testdaten zu laden. Mit dem Argument ``--execute`` und aktiver Freigabe
+über ``test_guard`` werden bei Bedarf die 2B-Testfeatures konsistent zum
+Training erzeugt, beide Modelle auf den Holdout-Testdaten (2021–2022)
+ausgewertet und die Vorhersagen sowie ``xgboost_test_metrics.csv`` unter
+``reports/final_test/`` gespeichert.
+"""
 
 from pathlib import Path
 import json
@@ -11,10 +22,9 @@ from metrics import evaluate_predictions
 from test_guard import require_final_test_approval
 
 
-# ==================================================
-# 1. PROJEKTPFADE
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 1. Projektpfade und Konstanten für Sequenzlänge und Trockenheit definieren
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
 
 DATA = ROOT / "data/processed/provisional"
@@ -28,10 +38,9 @@ SEQ_LEN = 59
 DRY_THRESHOLD = 0.001
 
 
-# ==================================================
-# 2. MODELLKONFIGURATION
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 2. Modellkonfiguration für getuntes XGBoost 2A und 2B festlegen
+# ---------------------------------------------------------------------------
 MODELS = {
     "2A": {
         "model": MODELS_DIR / "xgboost_2A_tuned.joblib",
@@ -48,11 +57,9 @@ MODELS = {
 }
 
 
-# ==================================================
-# 3. FEATURE ENGINEERING 2B
-# IDENTISCH MIT DEM ORIGINAL
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 3. Feature-Engineering-Spezifikation für XGBoost 2B (identisch zum Training)
+# ---------------------------------------------------------------------------
 NEW_FEATURES = {
     "tp_sum_7d": ("tp", "sum", 7),
     "tp_sum_14d": ("tp", "sum", 14),
@@ -78,11 +85,26 @@ NEW_FEATURES = {
 }
 
 
-# ==================================================
-# 4. ORIGINAL-FEATURE-BERECHNUNG
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 4. Zeitreihen-Feature-Berechnung (identisch zu prepare_features_2B.py)
+# ---------------------------------------------------------------------------
 def calculate_feature(group, column, operation, days):
+    """Berechnet ein einzelnes aggregiertes Zeitreihen-Feature für ein Sample.
+
+    Args:
+        group: Nach ``time_idx`` sortierter DataFrame eines einzelnen Samples.
+        column: Name der auszuwertenden Eingangsspalte (z. B. ``tp``, ``t2m``).
+        operation: Aggregationsart (``sum``, ``mean``, ``max``, ``dry_days``
+            oder ``dry_streak``).
+        days: Anzahl der letzten Tage am Ende der 59-Tage-Sequenz.
+
+    Returns:
+        Berechneter numerischer Feature-Wert oder ``np.nan``, falls die
+        Teilsequenz unvollständig ist oder fehlende Werte enthält.
+
+    Raises:
+        ValueError: Falls eine unbekannte Aggregationsart übergeben wird.
+    """
 
     values = group[column].tail(days)
 
@@ -121,11 +143,21 @@ def calculate_feature(group, column, operation, days):
     )
 
 
-# ==================================================
-# 5. MODELL UND FEATURE-REIHENFOLGE PRÜFEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 5. Hilfsfunktionen zur Prüfung von Modell und Feature-Reihenfolge
+# ---------------------------------------------------------------------------
 def get_features(settings):
+    """Liest die erwartete Feature-Reihenfolge aus der Trainingsdatei aus.
+
+    Args:
+        settings: Konfigurations-Dictionary der Modellvariante aus ``MODELS``.
+
+    Returns:
+        Liste der Feature-Spaltennamen in der Trainingsreihenfolge.
+
+    Raises:
+        ValueError: Falls die Anzahl Spalten von der Konfiguration abweicht.
+    """
 
     columns = pd.read_csv(
         settings["train"],
@@ -142,6 +174,20 @@ def get_features(settings):
 
 
 def load_checked_model(name):
+    """Lädt ein gespeichertes XGBoost-Modell und prüft dessen Feature-Signatur.
+
+    Args:
+        name: Modellschlüssel (``2A`` oder ``2B``).
+
+    Returns:
+        Tupel ``(model, features)`` mit geladenem Modell und geprüfter
+        Feature-Liste.
+
+    Raises:
+        TypeError: Falls ``predict_proba`` am geladenen Modell fehlt.
+        ValueError: Falls Feature-Anzahl oder Booster-Feature-Reihenfolge
+            nicht mit dem Training übereinstimmen.
+    """
 
     settings = MODELS[name]
 
@@ -169,12 +215,11 @@ def load_checked_model(name):
     return model, features
 
 
-# ==================================================
-# 6. SICHERE MODELLPRÜFUNG
-# KEINE TESTDATEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 6. Sichere Modellprüfung ohne Zugriff auf Testdaten
+# ---------------------------------------------------------------------------
 def check_models():
+    """Prüft beide gespeicherten XGBoost-Modelle ohne Laden von Testdaten."""
 
     print("=" * 60)
     print("XGBOOST - MODELLPRÜFUNG")
@@ -195,11 +240,28 @@ def check_models():
     print("Keine Testdaten verwendet.")
 
 
-# ==================================================
-# 7. TESTFEATURES FÜR 2B VORBEREITEN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 7. Testfeatures für XGBoost 2B prüfen oder konsistent erzeugen
+# ---------------------------------------------------------------------------
 def prepare_test_features_2B():
+    """Lädt oder erzeugt die 41 Testfeatures für XGBoost 2B nach Freigabe.
+
+    Gleicht ``input_config.json`` und ``feature_config.json`` gegen die
+    lokale Feature-Definition ab, liest bereits vorhandene Testfeatures ein
+    (ohne sie zu überschreiben) oder berechnet die 14 zusätzlichen
+    Zeitreihen-Features aus ``test_sequences.csv`` und speichert das Ergebnis
+    unter ``data/processed/provisional/xgboost_2B/test_X.csv``.
+
+    Returns:
+        Validierter DataFrame ``X`` mit 775 Testsamples und 41 Features.
+
+    Raises:
+        RuntimeError: Falls die finale Testevaluation nicht freigegeben ist.
+        ValueError: Falls Konfiguration, Sequenzen, Sample-IDs oder
+            Feature-Reihenfolge nicht mit dem Training übereinstimmen.
+        FileExistsError: Falls die Ausgabedatei unmittelbar vor dem Schreiben
+            bereits existiert.
+    """
 
     require_final_test_approval()
 
@@ -217,7 +279,7 @@ def prepare_test_features_2B():
         original_features + list(NEW_FEATURES)
     )
 
-    # Bestehende Trainingskonfiguration prüfen
+    # Bestehende Trainingskonfiguration gegen lokale Definition prüfen.
     feature_config = json.loads(
         (FEATURE_2B / "feature_config.json").read_text(
             encoding="utf-8"
@@ -258,7 +320,7 @@ def prepare_test_features_2B():
 
     output_path = MODELS["2B"]["test"]
 
-    # Eine vorhandene Datei nicht überschreiben
+    # Bereits vorhandene Testfeature-Datei prüfen und nicht überschreiben.
     if output_path.exists():
 
         X = pd.read_csv(
@@ -274,7 +336,7 @@ def prepare_test_features_2B():
 
         return X
 
-    # Testsequenzen laden
+    # Testsequenzen laden und Vollständigkeit der 59 Tage prüfen.
     sequences = pd.read_csv(
         DATA / "test_sequences.csv"
     )
@@ -304,7 +366,7 @@ def prepare_test_features_2B():
             "Unvollständige Testsequenzen."
         )
 
-    # 27 bestehende Basisfeatures laden
+    # 27 bestehende Basisfeatures laden und gegen Sequenzen abgleichen.
     baseline = pd.read_csv(
         BASELINE / "test_X_with_lst.csv",
         index_col="sample_id",
@@ -325,7 +387,7 @@ def prepare_test_features_2B():
             "Sample-IDs der Sequenzen stimmen nicht."
         )
 
-    # 14 zusätzliche Features berechnen
+    # 14 zusätzliche Zeitreihen-Features pro Sample berechnen.
     records = []
 
     for sample_id, group in sequences.groupby(
@@ -360,7 +422,7 @@ def prepare_test_features_2B():
             "Sample-IDs stimmen nicht überein."
         )
 
-    # 27 + 14 = 41 Features
+    # 27 Basisfeatures mit 14 aggregierten Features zu 41 Features verbinden.
     X = baseline.join(
         engineered,
         validate="one_to_one",
@@ -390,11 +452,20 @@ def prepare_test_features_2B():
     return X
 
 
-# ==================================================
-# 8. TESTFEATURES VALIDIEREN
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 8. Validierung der erstellten oder geladenen 2B-Testfeatures
+# ---------------------------------------------------------------------------
 def validate_test_features_2B(X, expected_features):
+    """Prüft Integrität, Dimension, Spaltenreihenfolge und Werte von X (2B).
+
+    Args:
+        X: Feature-DataFrame für die Testevaluation von XGBoost 2B.
+        expected_features: Erwartete Liste der 41 Spaltennamen.
+
+    Raises:
+        ValueError: Falls Sample-IDs, Spalten, Dimension ``(775, 41)`` oder
+            numerische Werte ungültig sind.
+    """
 
     if X.empty or X.index.has_duplicates:
         raise ValueError(
@@ -417,13 +488,25 @@ def validate_test_features_2B(X, expected_features):
         )
 
 
-# ==================================================
-# 9. FINALE TESTEVALUATION
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 9. Finale Testevaluation auf den Holdout-Daten (2021–2022)
+# ---------------------------------------------------------------------------
 def run_final_evaluation():
+    """Evaluiert die getunten XGBoost-Modelle 2A und 2B einmalig auf dem Testset.
 
-    # Sperre VOR jeglichem Testdatenzugriff
+    Prüft vor jeglichem Testdatenzugriff die zentrale Freigabe sowie das
+    CLI-Flag ``--execute``, bereitet die 2B-Testfeatures vor, berechnet die
+    Testmetriken beider Modelle und speichert die Vorhersagen sowie
+    ``xgboost_test_metrics.csv`` unter ``reports/final_test/``.
+
+    Raises:
+        RuntimeError: Falls die Freigabe fehlt oder ``--execute`` nicht
+            übergeben wurde.
+        ValueError: Falls Labels, Sample-IDs, Feature-Spalten oder Werte
+            ungültig sind.
+    """
+
+    # Sperre vor jeglichem Zugriff auf Testdaten prüfen.
     require_final_test_approval()
 
     if "--execute" not in sys.argv:
@@ -435,7 +518,7 @@ def run_final_evaluation():
     print("XGBOOST - FINALE TESTEVALUATION")
     print("=" * 60)
 
-    # Fehlende 2B-Testfeatures erstellen
+    # Fehlende 2B-Testfeatures bei Bedarf konsistent erstellen.
     X_2B = prepare_test_features_2B()
 
     y = pd.read_csv(
@@ -495,7 +578,7 @@ def run_final_evaluation():
                 f"{name}: Unendliche Feature-Werte."
             )
 
-        # Gespeichertes Modell: keine neue Anpassung
+        # Gespeichertes Modell direkt anwenden (keine neue Anpassung).
         scores = model.predict_proba(X)[:, 1]
 
         metrics = evaluate_predictions(
@@ -524,7 +607,7 @@ def run_final_evaluation():
         print(f"ROC-AUC: {metrics['roc_auc']:.4f}")
         print(f"F1-Score: {metrics['f1']:.4f}")
 
-    # Ergebnisse speichern
+    # Vorhersagen und Metriken unter reports/final_test/ speichern.
     REPORTS.mkdir(
         parents=True,
         exist_ok=True,
@@ -547,11 +630,11 @@ def run_final_evaluation():
     print("\nErgebnisse:", REPORTS)
 
 
-# ==================================================
-# 10. PROGRAMMSTART
-# ==================================================
-
+# ---------------------------------------------------------------------------
+# 10. Programmstart und Modussteuerung
+# ---------------------------------------------------------------------------
 def main():
+    """Startet je nach CLI-Argument die Modellprüfung oder die Testevaluation."""
 
     if "--execute" not in sys.argv:
         check_models()
