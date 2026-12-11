@@ -21,9 +21,9 @@ Machine-Learning-Verfahren anhand historischer Umweltdaten.
 
 **FHNW · BSc Business Artificial Intelligence · HS 2026**
 
-[Interaktive Website](https://wildfireforecast.wildfire_prediction_for_italy/)
+[Interaktive Website](https://wildfireforecast.github.io/wildfire_prediction_for_italy/)
 · [Testergebnisse](reports/final_test/)
-· [Projektbericht](docs/)
+· [Projektbericht (PDF)](docs/WildFireForecast_Projektbericht_HS2026.pdf)
 · [Installation](#10-installation-und-reproduzierbarkeit)
 
 </div>
@@ -1327,8 +1327,9 @@ Datenaufbereitung, Modellentwicklung, Evaluation,
 Ergebnisinterpretation und Entwicklung einer
 interaktiven Webanwendung.
 
-Die wissenschaftliche Projektdokumentation befindet sich
-im Verzeichnis [docs/](docs/).
+Der vollständige wissenschaftliche Projektbericht steht als PDF zur Verfügung:
+
+**[WildFireForecast – Projektbericht HS 2026 (PDF)](docs/WildFireForecast_Projektbericht_HS2026.pdf)**
 
 ---
 
@@ -1370,6 +1371,6 @@ Data · Machine Learning · Scientific Exploration
 **FHNW — Business Artificial Intelligence — 2026**
 
 [Interaktive Website](https://wildfireforecast.github.io/wildfire_prediction_for_italy/)
-· [GitHub Repository](https://github.com/WildFireForecast/wildfire_prediction_for_italy])
+· [GitHub Repository](https://github.com/WildFireForecast/wildfire_prediction_for_italy)
 
 </div>
